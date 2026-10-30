@@ -1,0 +1,125 @@
+# Design System kataku.ai (Pencil / pen.dev)
+
+Sumber kebenaran untuk UI web di `apps/web`. Token dan pola di bawah diekstrak dari file Pencil `kataku design v1` (landing), `kataku docs design` (docs), dan `Kataku Chat` (dashboard dan chat) di pen.dev. Jangan pakai warna, ukuran, atau pola di luar dokumen ini tanpa memperbarui dokumen ini dulu.
+
+## 1. Prinsip
+
+- Clean dan netral: latar abu terang, permukaan putih, teks hampir hitam, satu aksen oranye untuk status dan penanda aktif.
+- Warna krem lama (`#f7f4ed`, `#fcfbf8`, `#eceae4`) sudah dihapus. Jangan kembalikan.
+- Kedalaman dari border dan kontras permukaan, bukan shadow besar. Satu-satunya shadow adalah focus ring dan inset tipis pada tombol.
+- Bahasa UI: Bahasa Indonesia, spesifik, tanpa klaim yang tidak bisa dibuktikan. Tanpa em dash (U+2014) di copy UI.
+- Setiap kontrol harus benar-benar berfungsi. Jangan tampilkan kontrol mati, link ke halaman yang belum ada, atau angka yang dibuat-buat.
+
+## 2. Warna
+
+Token didefinisikan di `:root` dalam `apps/web/src/styles.css`. Gunakan nama token, bukan hex langsung.
+
+| Token | Nilai | Dipakai untuk |
+|---|---|---|
+| `--color-background` | `#f3f3f3` | Latar halaman, sidebar, rail, area di luar kartu |
+| `--color-surface` | `#ffffff` | Kartu, panel, input, bubble pengguna terbalik, chat |
+| `--color-surface-muted` | `#ececec` | Pill muted, chip tool, hover netral, state aktif nav |
+| `--color-ink` | `#050505` | Teks utama, heading, tombol primer, bubble pengguna |
+| `--color-ink-secondary` | `#595959` | Teks sekunder, deskripsi, label kecil (lolos AA di putih dan `#f3f3f3`) |
+| `--color-ink-tertiary` | `#6b6b6b` | Teks tersier, ikon nonaktif, placeholder terbaca |
+| `--color-border` | `#e0e0e0` | Border kartu, divider, garis pemisah |
+| `--color-border-strong` | `#c9c9c9` | Border input, tombol sekunder, kontrol interaktif |
+| `--color-accent` | `#e8590c` | Dot eyebrow, penanda aktif, status pending, ikon aksen |
+| `--color-accent-hover` | `#d14e08` | Hover pada permukaan aksen |
+| `--color-accent-soft` | `#fbe9df` | Latar pill aksen, state nav aktif, highlight agent aktif |
+| `--color-accent-text` | `#b34406` | Teks aksen yang terbaca di atas permukaan terang, termasuk link Markdown (lolos AA) |
+| `--color-ink-label` | `#595959` | Label grup nav dan form |
+| `--color-on-accent` | `#ffffff` | Teks di atas `--color-accent` bila diperlukan |
+| `--color-success` | `#1f7a45` | Status berhasil dan dot tool selesai |
+| `--color-warning` | `#b97312` | Status peringatan |
+| `--color-error` | `#c43d2e` | Error, aksi destruktif, status dicabut |
+| `--color-info` | `#2f5fe0` | Status informasional |
+| `--color-inverse-muted` | `rgba(255,255,255,0.65)` | Teks sekunder di atas permukaan ink |
+| `--focus-ring` | `0 0 0 3px rgba(232,89,12,0.35)` | Ring fokus keyboard yang terlihat |
+
+Catatan kontras: warna abu Pencil `#9a9a9a` untuk teks kecil tidak lolos WCAG AA di atas putih. Di web, teks kecil memakai `--color-ink-secondary` atau `--color-ink-tertiary`. Jangan turunkan kontras teks di bawah 4.5:1 untuk teks normal.
+
+Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tangkapan layar Kataku Chat: aksen oranye, ink, hijau `--agent-2: #3f5d45`, ungu `--agent-3: #5d4a7a`, biru `--agent-4: #2f5fe0`. Warna ini hanya untuk avatar kecil dengan inisial putih, bukan untuk teks atau tombol.
+
+## 3. Tipografi
+
+- Font utama: `Inter`, dengan fallback `"Camera Plain Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`. Font dimuat dari sistem dan fallback; jangan tambah unduhan font baru tanpa alasan.
+- Bobot yang dipakai: 400 (isi), 500 (label, tombol, heading), 600 (penekanan, nama, marker list). Jangan pakai 700.
+- Skala yang dipakai di web saat ini:
+  - Hero landing: 64px, weight 500, line-height 1.15, letter-spacing -2.2px. Mobile 40px.
+  - Judul section: 46px, weight 500, letter-spacing -1.6px. Mobile 34px.
+  - Judul docs: 40px, weight 500. Judul section docs: 28px, weight 500.
+  - Heading kartu: 19-20px, weight 500.
+  - Isi: 14-16px, weight 400, line-height 1.5-1.6.
+  - Label dan tombol: 13-14px, weight 500.
+  - Teks kecil dan pill: 11-12px. Teks 11px hanya untuk meta, bukan isi penting.
+- Eyebrow: 12px, weight 600, uppercase, letter-spacing 1.6px, dengan dot aksen 6px radius 3px.
+- Mono: `ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace` untuk kode dan key API.
+
+## 4. Radius, spacing, dan border
+
+- Radius: `--radius-s: 4px` (tombol, input, tag kecil), `--radius-m: 8px` (avatar, kartu kecil), `--radius-input: 4px` (input dan aksi pesan), `--radius-icon: 10px`, `--radius-l: 16px` (kartu besar, modal, CTA). Pill memakai 999px. Bubble pengguna memakai radius `12px 12px 0 12px`.
+- Spacing berbasis 8px. Padding section landing dan docs mengikuti pola Pencil: horizontal 80px desktop, 40px tablet, 24px mobile. Area pesan memakai padding 24px 48px desktop dan 16px mobile.
+- Border: `1px solid var(--color-border)` untuk kartu pasif, `1px solid var(--color-border-strong)` untuk input dan kontrol. Jangan pakai shadow untuk memisahkan kartu.
+
+## 5. Komponen
+
+### Tombol
+
+- Primer: latar `--color-ink`, teks `--color-surface`, radius `--radius-s`, padding 10px 16px, tinggi minimum 44px, shadow inset tipis `--shadow-button-inset`. Hover memakai `#2a2a2a`. Tekan memakai scale 0.96 selama 150ms ease-out; tombol nonaktif tidak scale.
+- Sekunder: latar `--color-surface`, teks `--color-ink`, border `--color-border-strong`. Mengikuti komponen Pencil Button / Secondary.
+- Ghost: transparan, teks `--color-ink`, hover `--color-surface-muted`.
+- CTA aksen: latar `--color-accent`, teks putih, hanya untuk CTA utama di kartu ink seperti section CTA landing. Jangan jadikan aksen sebagai warna tombol kirim chat; tombol kirim memakai ink.
+- Danger: latar permukaan, teks dan border error. Aksi destruktif wajib konfirmasi atau undo.
+- Target sentuh minimum 44px. Ikon tombol memakai `currentColor`.
+
+### Input dan form
+
+- Latar `--color-surface`, border `--color-border-strong`, radius `--radius-input`, padding 8px 12px, tinggi minimum 44px.
+- Label selalu terlihat; placeholder bukan label. Placeholder memakai `--color-ink-tertiary`.
+- Fokus: border menguat dan `:focus-visible` memakai `--focus-ring`. Jangan hapus indikator fokus.
+- Checkbox dan radio harus reset eksplisit dari aturan global input: width, height, min-height, dan padding diatur sendiri. Checkbox 18px, radius 4px, centang putih di atas ink saat aktif.
+- Error form memakai `role="alert"` atau `aria-describedby`, plus cara pemulihan yang jelas.
+
+### Kartu, pill, dan chip
+
+- Kartu fitur: latar `--color-surface`, border `--color-border`, radius `--radius-l`, padding 28px.
+- Pill muted: latar `--color-surface-muted`, teks `--color-ink-secondary`, radius 999px, padding 4px 10px.
+- Pill aksen: latar `--color-accent-soft`, teks `--color-accent-text`, ikon `--color-accent`.
+- Chip tool: pill putih atau muted dengan dot status 6px. Status selesai memakai dot `--color-success` dan label teks, bukan warna saja.
+- Tag: latar `--color-surface-muted`, teks `--color-ink`, 12px weight 500.
+
+### Navigasi dan layout
+
+- Landing: nav horizontal di atas latar `--color-background`, link 14px `--color-ink-secondary`, aksi Masuk (ghost) dan Buat akun (primer). Section gelap memakai latar `--color-ink` dengan kartu permukaan putih di dalamnya.
+- Docs: sidebar permukaan putih 280px dengan pencarian berlatar `--color-background`, nav aktif memakai `--color-accent-soft` dan `--color-accent-text`, area artikel maksimal 904px dengan padding 36px 72px.
+- Dashboard: grid rail 56px, sidebar 248px, chat minmax(0, 1fr), tinggi 100dvh. Rail dan sidebar berlatar `--color-background`; chat berlatar `--color-surface`.
+- Item nav aktif memakai `--color-surface-muted` dan weight 500. Agent aktif di sidebar memakai `--color-accent-soft` dengan border aksen. Avatar agent aktif di rail memakai ring aksen.
+- Urutan DOM sama dengan urutan visual. Pakai properti logis seperti `margin-inline-start` bila arah penting.
+
+### Chat
+
+- Header chat: padding 10px 16px, border bawah `--color-border`, hint 12px `--color-ink-tertiary`.
+- Baris asisten: avatar 30px radius `--radius-m`, kolom maksimal 620px, nama 14px weight 600, tag model pill muted 11px.
+- Jawaban asisten tanpa bubble: teks 14px line-height 1.55 warna ink. Jawaban dirender sebagai Markdown (GFM): paragraf berjarak 8px, heading di dalam jawaban maksimal 15px weight 600 agar tidak menyaingi nama agent, list memakai gap 6px dan marker weight 600, link memakai `--color-accent-text` dengan underline dari font agar lolos AA, inline code 0.875em mono di atas `--color-surface-muted`, code block 13px di atas `--color-background` dengan scroll horizontal internal, tabel dibungkus scroll horizontal dengan header `--color-surface-muted`, kutipan memakai `--color-ink-secondary` dan garis `--color-border-strong`, checkbox task list bersifat read-only. HTML mentah di jawaban tidak dirender.
+- Bubble pengguna: latar `--color-ink`, teks putih, padding 12px 14px, radius `12px 12px 0 12px`, maksimal 520px.
+- Aksi pesan: target 44px, radius `--radius-input`, hover hanya di perangkat hover, label teks selalu ada. Pill token rata kanan memakai teks `--color-ink-secondary`.
+- Composer: kartu putih radius 12px, padding 12px 12px 10px, gap 10px, fokus memakai `--focus-ring`. Tombol kirim bulat 44px berlatar ink. Disclaimer 11px di bawah composer.
+- Status tidak boleh disampaikan dengan warna saja. Selalu ada label teks seperti "selesai", "terhubung", atau "dicabut".
+
+## 6. Motion dan aksesibilitas
+
+- Transisi menyebut properti secara eksplisit; jangan pakai `transition: all`. Hover hanya di dalam `@media (hover: hover)`.
+- Gerakan menghormati `prefers-reduced-motion`: animasi pesan, dot mengetik, dan scale tekan dimatikan.
+- Semua kontrol interaktif bisa dijangkau keyboard dan punya nama aksesibel. Fokus terlihat dengan `--focus-ring`.
+- Layout harus tetap terbaca di 320px dan zoom 200%: tidak ada scroll horizontal, teks penting tidak terpotong tanpa cara membukanya.
+- Dialog pengaturan memakai `overscroll-behavior: contain`, bisa ditutup dengan Escape dan klik backdrop, dan fokus kembali ke pemicu.
+
+## 7. Constraints
+
+- Hanya token di dokumen ini. Nilai hex baru harus ditambahkan ke `:root` dan didokumentasikan di sini.
+- Jangan pakai warna krem lama atau menurunkan kontras teks kecil demi meniru nilai abu Pencil yang tidak lolos AA.
+- Jangan tambah kontrol, menu, atau link yang belum berfungsi, termasuk item sidebar dan menu lampiran yang belum ada backend-nya.
+- Jangan buat statistik, testimoni, logo pelanggan, atau klaim kepatuhan yang tidak bisa dibuktikan dari produk.
+- Copy memakai Bahasa Indonesia dan menyebut aksi serta objeknya, misalnya "Buat API key" dan "Salin perintah".
+- Perubahan token dilakukan di `styles.css` dan dokumen ini pada perubahan yang sama.

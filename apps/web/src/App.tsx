@@ -1,0 +1,3108 @@
+﻿import type { Agent } from "@kataku/shared-types";
+import {
+  ArrowUp,
+  BookOpen,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CloudUpload,
+  Copy,
+  Ellipsis,
+  FileText,
+  Folder,
+  FolderOpen,
+  History,
+  LogOut,
+  MessageCircle,
+  Paperclip,
+  Plus,
+  RotateCcw,
+  ScrollText,
+  Search,
+  Settings2,
+  Share2,
+  Terminal,
+  Users,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { api, getOrgId, setOrgId } from "./api";
+import Brand from "./Brand";
+import Docs from "./Docs";
+import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
+import Landing from "./Landing";
+
+type Any = any;
+type View = "landing" | "auth" | "docs";
+
+export default function App() {
+  const [user, setUser] = useState<Any>(null);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<View>("landing");
+  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  useEffect(() => {
+    api("/api/me")
+      .then((d) => setUser(d.user))
+      .catch(() => setUser(null))
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(() => {
+    if (location.pathname === "/docs") setView("docs");
+    else if (
+      location.pathname === "/verify-email" ||
+      location.pathname === "/reset-password" ||
+      location.pathname === "/accept-invitation"
+    )
+      setView("auth");
+  }, []);
+  if (loading)
+    return (
+      <div className="auth-shell">
+        <div className="auth-main">
+          <div className="auth" role="status">
+            Memuat kataku.ai...
+          </div>
+        </div>
+      </div>
+    );
+  if (!user) {
+    if (view === "docs")
+      return (
+        <Docs
+          onLogin={() => {
+            setAuthMode("login");
+            setView("auth");
+          }}
+          onRegister={() => {
+            setAuthMode("register");
+            setView("auth");
+          }}
+          onBack={() => {
+            history.pushState(null, "", "/");
+            setView("landing");
+          }}
+        />
+      );
+    if (view === "landing")
+      return (
+        <Landing
+          onLogin={() => {
+            setAuthMode("login");
+            setView("auth");
+          }}
+          onRegister={() => {
+            setAuthMode("register");
+            setView("auth");
+          }}
+          onDocs={() => {
+            history.pushState(null, "", "/docs");
+            setView("docs");
+          }}
+        />
+      );
+    return <Auth initialMode={authMode} onDone={setUser} onBack={() => setView("landing")} />;
+  }
+  if (view === "docs")
+    return (
+      <Docs
+        loggedIn
+        onLogin={() => {
+          history.pushState(null, "", "/");
+          setView("landing");
+        }}
+        onRegister={() => {
+          history.pushState(null, "", "/");
+          setView("landing");
+        }}
+        onBack={() => {
+          history.pushState(null, "", "/");
+          setView("landing");
+        }}
+      />
+    );
+  return (
+    <Dashboard
+      user={user}
+      onLogout={() => {
+        setUser(null);
+        setView("landing");
+      }}
+      onDocs={() => {
+        history.pushState(null, "", "/docs");
+        setView("docs");
+      }}
+    />
+  );
+}
+
+function Auth({
+  onDone,
+  initialMode,
+  onBack,
+}: {
+  onDone: (u: Any) => void;
+  initialMode: "login" | "register";
+  onBack: () => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
+  useEffect(() => setMode(initialMode), [initialMode]);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
+  const params = new URLSearchParams(location.search);
+  const token = params.get("token");
+  useEffect(() => {
+    if (location.pathname === "/verify-email" && token)
+      api("/api/auth/verify-email", { method: "POST", body: JSON.stringify({ token }) })
+        .then(() => setInfo("Email terverifikasi. Silakan masuk."))
+        .catch((e) => setErr(e.message));
+    if (location.pathname === "/reset-password" && token)
+      setInfo("Gunakan formulir reset di bawah dengan token kamu.");
+  }, [token]);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setInfo("");
+    try {
+      const d = await api(mode === "login" ? "/api/auth/login" : "/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ email, password, name }),
+      });
+      if (d.needsVerification) setInfo("Periksa email untuk verifikasi, lalu masuk.");
+      else {
+        const me = await api("/api/me");
+        onDone(me.user);
+      }
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  return (
+    <div className="auth-shell">
+      <aside className="auth-side">
+        <Brand />
+        <div className="auth-quote">
+          <h1>
+            {mode === "login"
+              ? "Lanjutkan percakapan terakhir agentmu."
+              : "Agent pertamamu mulai dari satu identitas yang jelas."}
+          </h1>
+          <p>
+            Dashboard dan Telegram membuka percakapan yang sama. Setiap agent menyimpan tools,
+            skills, dan memory-nya sendiri.
+          </p>
+        </div>
+        <p className="muted">Biaya model memakai kunci API milik organisasimu sendiri.</p>
+      </aside>
+      <div className="auth-main">
+        <form className="auth" onSubmit={submit}>
+          <Brand />
+          <h1>{mode === "login" ? "Selamat datang kembali" : "Buat ruang kerjamu"}</h1>
+          <p className="muted">
+            {mode === "login"
+              ? "Masuk untuk melanjutkan ke agent kamu."
+              : "Organisasi pertamamu dibuat bersama akun ini. Agent yang kamu buat bersifat privat milikmu."}
+          </p>
+          <a className="button-link secondary" href="/api/auth/oauth/github">
+            Masuk dengan GitHub
+          </a>
+          {mode === "register" && (
+            <label>
+              Nama
+              <input value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+          )}
+          <label>
+            Email
+            <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required />
+          </label>
+          <label>
+            Kata sandi
+            <input
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              type="password"
+              required
+            />
+          </label>
+          {location.pathname === "/accept-invitation" && token && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await api("/api/invitations/accept", {
+                    method: "POST",
+                    body: JSON.stringify({ token }),
+                  });
+                  setInfo("Undangan diterima.");
+                } catch (e: any) {
+                  setErr(e.message);
+                }
+              }}
+            >
+              Terima undangan
+            </button>
+          )}
+          {err && (
+            <div className="error" role="alert">
+              {err}
+            </div>
+          )}
+          {info && (
+            <div className="info" role="status">
+              {info}
+            </div>
+          )}
+          <button type="submit">{mode === "login" ? "Masuk" : "Buat akun"}</button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => setMode(mode === "login" ? "register" : "login")}
+          >
+            {mode === "login" ? "Belum punya akun? Buat akun" : "Sudah punya akun? Masuk"}
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={async () => {
+              try {
+                await api("/api/auth/forgot-password", {
+                  method: "POST",
+                  body: JSON.stringify({ email }),
+                });
+                setInfo("Jika akun ada, email reset dikirim (perlu SMTP).");
+              } catch (e: any) {
+                setErr(e.message);
+              }
+            }}
+          >
+            Lupa kata sandi
+          </button>
+          <button type="button" className="ghost" onClick={onBack}>
+            Kembali ke beranda
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  remember: "memory disimpan",
+  schedule_task: "tugas terjadwal dibuat",
+  web_search: "pencarian web selesai",
+  computer_use: "halaman web dibuka",
+  programmatic_tool_calling: "pemanggilan program belum tersedia",
+  run_shell_command: "perintah shell menunggu persetujuan",
+  workspace_create: "workspace coding dibuat",
+  workspace_open: "workspace coding dibuka",
+  file_list: "daftar file dibaca",
+  file_read: "file dibaca",
+  file_search: "file dicari",
+  apply_patch: "perubahan kode",
+  command_run: "command coding",
+  git_status: "status git",
+  git_diff: "diff git",
+  workspace_stop: "workspace dihentikan",
+  workspace_destroy: "workspace dihapus",
+};
+function toolLabel(name: string) {
+  return TOOL_LABELS[name] ?? name;
+}
+
+const answerComponents: Components = {
+  h1: ({ children }) => <h3 className="answer-h">{children}</h3>,
+  h2: ({ children }) => <h3 className="answer-h">{children}</h3>,
+  h3: ({ children }) => <h3 className="answer-h">{children}</h3>,
+  h4: ({ children }) => <h4 className="answer-h4">{children}</h4>,
+  h5: ({ children }) => <h4 className="answer-h4">{children}</h4>,
+  h6: ({ children }) => <h4 className="answer-h4">{children}</h4>,
+  a: ({ href, children }) => {
+    const external = !!href && /^https?:\/\//i.test(href);
+    return (
+      <a
+        className="answer-link"
+        href={href}
+        {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})}
+      >
+        {children}
+      </a>
+    );
+  },
+  pre: ({ children }) => <pre className="answer-pre">{children}</pre>,
+  code: ({ className, children }) => (
+    <code className={className ? `answer-code-block ${className}` : "answer-code"}>{children}</code>
+  ),
+  table: ({ children }) => (
+    <div className="answer-table-wrap">
+      <table className="answer-table">{children}</table>
+    </div>
+  ),
+  input: ({ checked, ...props }) => (
+    <input {...props} type="checkbox" checked={!!checked} readOnly className="answer-checkbox" />
+  ),
+};
+
+function AnswerMarkdown({ text }: { text: string }) {
+  return (
+    <div className="answer-md">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={answerComponents} skipHtml>
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+const TEXT_EXTENSIONS = ["txt", "md", "csv", "tsv", "json", "log", "yaml", "yml", "xml"];
+const MAX_FILE_BYTES = 200 * 1024;
+const MAX_TOTAL_BYTES = 400 * 1024;
+const FENCE = "````";
+const ATTACHMENT_RE = new RegExp(
+  `\\n\\n\\[lampiran: ([^\\]\\n]+)\\]\\n${FENCE}\\n[\\s\\S]*?\\n${FENCE}`,
+  "g",
+);
+
+type Attachment = {
+  id: string;
+  kind: "file" | "folder" | "repo";
+  name: string;
+  /** Branch label shown under a repo chip. */
+  detail?: string;
+  bytes: number;
+  status: "membaca" | "siap" | "gagal";
+  done: number;
+  total: number;
+  skipped: number;
+  error?: string;
+  parts: { name: string; text: string }[];
+};
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toLocaleString("id-ID", { maximumFractionDigits: 1 })} MB`;
+}
+function isReadable(file: File) {
+  return TEXT_EXTENSIONS.includes(file.name.split(".").pop()?.toLowerCase() ?? "");
+}
+
+/** Memisahkan pesan pengguna dari server menjadi skill, teks, dan nama lampiran. */
+function parseUserMessage(content: string, skillNames: string[]) {
+  const attachments: string[] = [];
+  let rest = content.replace(ATTACHMENT_RE, (_m, name: string) => {
+    attachments.push(name);
+    return "";
+  });
+  let skill: string | null = null;
+  const m = rest.match(/^\/([\w-]+)\s*/);
+  if (m && skillNames.includes(m[1].toLowerCase())) {
+    skill = m[1];
+    rest = rest.slice(m[0].length);
+  }
+  const grouped: string[] = [];
+  const folders = new Map<string, number>();
+  for (const name of attachments) {
+    if (name.startsWith("github:")) {
+      grouped.push(name);
+      continue;
+    }
+    const slash = name.indexOf("/");
+    if (slash > 0) {
+      const folder = name.slice(0, slash);
+      if (!folders.has(folder)) grouped.push(folder);
+      folders.set(folder, (folders.get(folder) ?? 0) + 1);
+    } else grouped.push(name);
+  }
+  return {
+    skill,
+    attachments: grouped.map((n) => (folders.has(n) ? `${n}/ (${folders.get(n)} file)` : n)),
+    text: rest.trim(),
+  };
+}
+
+function ModelPicker({
+  agent,
+  onSaved,
+  onOpenSettings,
+}: {
+  agent: Any;
+  onSaved: (a: Any) => void;
+  onOpenSettings: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [models, setModels] = useState<string[] | null>(null);
+  const [catalogAvailable, setCatalogAvailable] = useState(true);
+  const [connectedFlag, setConnectedFlag] = useState<boolean | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadErr, setLoadErr] = useState("");
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [saveErr, setSaveErr] = useState("");
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const current: string = agent?.modelConfig?.model ?? "";
+
+  const load = useCallback(async () => {
+    if (!agent) return;
+    setLoading(true);
+    setLoadErr("");
+    try {
+      const d = await api(`/api/agents/${agent.id}/models`);
+      setModels(Array.isArray(d.models) ? d.models : []);
+      setConnectedFlag(d.connected === true);
+      setCatalogAvailable(d.catalogAvailable !== false);
+    } catch (e: any) {
+      setModels([]);
+      setConnectedFlag(null);
+      setLoadErr(e.message ?? "Gagal memuat daftar model.");
+    } finally {
+      setLoading(false);
+    }
+  }, [agent]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (models === null && !loading) load();
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (panelRef.current?.contains(t) || btnRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        btnRef.current?.focus();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const items = Array.from(
+          panelRef.current?.querySelectorAll<HTMLElement>('[role="option"]:not([disabled])') ?? [],
+        );
+        if (items.length === 0) return;
+        e.preventDefault();
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        const next =
+          e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+        items[next].focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, models, loading, load]);
+
+  async function pick(id: string) {
+    if (!agent || savingId) return;
+    if (id === current) {
+      setOpen(false);
+      btnRef.current?.focus();
+      return;
+    }
+    setSavingId(id);
+    setSaveErr("");
+    try {
+      const d = await api(`/api/agents/${agent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ modelConfig: { ...agent.modelConfig, model: id } }),
+      });
+      onSaved(d.agent);
+      setOpen(false);
+      btnRef.current?.focus();
+    } catch (e: any) {
+      setSaveErr(e.message ?? "Gagal menyimpan model.");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  const connected = Boolean(agent?.modelConfig?.baseUrl) && connectedFlag !== false;
+  const list = models ?? [];
+  const shown = current && !list.includes(current) ? [current, ...list] : list;
+  return (
+    <>
+      <button
+        type="button"
+        ref={btnRef}
+        className="composer-model"
+        disabled={!agent}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls="model-listbox"
+        title={current ? `Model aktif: ${current}` : "Pilih model"}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {current || "Pilih model"}
+        <ChevronDown size={13} aria-hidden="true" />
+      </button>
+      {open && agent && (
+        <div className="model-panel" ref={panelRef}>
+          <div className="model-panel-head">
+            <strong>Model terhubung</strong>
+            <span>{agent.modelConfig.providerName || "Custom"}</span>
+          </div>
+          {!connected ? (
+            <>
+              <p className="empty-note">
+                {connectedFlag === false && agent?.modelConfig?.baseUrl
+                  ? "Kunci API belum tersimpan untuk agent ini. Simpan kunci API di Pengaturan dulu."
+                  : "Provider belum dihubungkan. Isi URL provider dan kunci API di Pengaturan dulu."}
+              </p>
+              <button
+                type="button"
+                className="model-settings-link"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenSettings();
+                }}
+              >
+                Buka Pengaturan provider
+              </button>
+            </>
+          ) : loading || models === null ? (
+            <p className="empty-note" role="status">
+              Memuat daftar model...
+            </p>
+          ) : loadErr ? (
+            <>
+              <p className="error" role="alert">
+                {loadErr}
+              </p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="small"
+                  onClick={() => {
+                    setModels(null);
+                    load();
+                  }}
+                >
+                  Coba lagi
+                </button>
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenSettings();
+                  }}
+                >
+                  Buka Pengaturan
+                </button>
+              </div>
+            </>
+          ) : shown.length === 0 ? (
+            <>
+              <p className="empty-note">
+                Provider terhubung, tapi belum ada model yang dipilih. Isi ID model manual di
+                Pengaturan.
+              </p>
+              <button
+                type="button"
+                className="model-settings-link"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenSettings();
+                }}
+              >
+                Buka Pengaturan provider
+              </button>
+            </>
+          ) : (
+            <div className="model-list" role="listbox" id="model-listbox" aria-label="Pilih model">
+              {shown.map((id) => {
+                const active = id === current;
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    role="option"
+                    aria-selected={active}
+                    className={`model-row${active ? " active" : ""}`}
+                    disabled={savingId !== null}
+                    onClick={() => pick(id)}
+                  >
+                    <span className="model-row-name">{id}</span>
+                    {savingId === id ? (
+                      <span className="model-row-state">Menyimpan...</span>
+                    ) : active ? (
+                      <Check size={15} aria-hidden="true" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {saveErr && (
+            <span className="error" role="alert">
+              {saveErr}
+            </span>
+          )}
+          {!catalogAvailable && models !== null && !loadErr && connected && (
+            <p className="empty-note">
+              Provider ini tidak menyediakan daftar model, jadi yang tampil adalah model dari
+              Pengaturan.
+            </p>
+          )}
+          <div className="model-panel-foot">
+            <span>Model tersimpan ke agent ini dan langsung dipakai untuk chat.</span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Dashboard({
+  user,
+  onLogout,
+  onDocs,
+}: {
+  user: Any;
+  onLogout: () => void;
+  onDocs: () => void;
+}) {
+  const [orgs, setOrgs] = useState<Any[]>([]);
+  const [orgId, setOrg] = useState(getOrgId());
+  const [agents, setAgents] = useState<Any[]>([]);
+  const [agent, setAgent] = useState<Any>(null);
+  const [convs, setConvs] = useState<Any[]>([]);
+  const [msgs, setMsgs] = useState<Any[]>([]);
+  const [input, setInput] = useState("");
+  const [err, setErr] = useState("");
+  const [members, setMembers] = useState<Any[]>([]);
+  const [invites, setInvites] = useState<Any[]>([]);
+  const [channels, setChannels] = useState<Any[]>([]);
+  const [channelUsers, setChannelUsers] = useState<Any[]>([]);
+  const [memory, setMemory] = useState<Any[]>([]);
+  const [skills, setSkills] = useState<Any[]>([]);
+  const [tasks, setTasks] = useState<Any[]>([]);
+  const [events, setEvents] = useState<Any[]>([]);
+  const [shellApprovals, setShellApprovals] = useState<Any[]>([]);
+  const [shellNotice, setShellNotice] = useState("");
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [newOrgName, setNewOrgName] = useState("");
+  const [newAgentName, setNewAgentName] = useState("");
+  const [sending, setSending] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mobileTab, setMobileTab] = useState<"agents" | "chat">("chat");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<string | null>(null);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [githubOpen, setGithubOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState("");
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [convQuery, setConvQuery] = useState("");
+  const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [pickedSkill, setPickedSkill] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const plusRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const dragDepth = useRef(0);
+
+  const loadOrgs = useCallback(async () => {
+    const d = await api("/api/organizations");
+    setOrgs(d.organizations);
+    const stored = getOrgId();
+    if (d.organizations[0] && !d.organizations.some((o: Any) => o.id === stored)) {
+      setOrgId(d.organizations[0].id);
+      setOrg(d.organizations[0].id);
+    }
+  }, []);
+  useEffect(() => {
+    loadOrgs().catch((e) => setErr(e.message));
+  }, [loadOrgs]);
+  useEffect(() => {
+    if (orgId) setOrgId(orgId);
+  }, [orgId]);
+
+  const loadAgents = useCallback(async () => {
+    if (!orgId) return;
+    const d = await api("/api/agents");
+    setAgents(d.agents);
+    setAgent((current: Any) =>
+      current && d.agents.some((a: Any) => a.id === current.id) ? current : (d.agents[0] ?? null),
+    );
+  }, [orgId]);
+  useEffect(() => {
+    loadAgents().catch(() => {});
+  }, [loadAgents]);
+
+  const loadAgentData = useCallback(async () => {
+    if (!agent) return;
+    setLoadingData(true);
+    const [c, ch, m, s, t] = await Promise.all([
+      api(`/api/agents/${agent.id}/conversations`),
+      api(`/api/agents/${agent.id}/channels`),
+      api(`/api/agents/${agent.id}/memory`),
+      api(`/api/agents/${agent.id}/skills`),
+      api(`/api/agents/${agent.id}/tasks`),
+    ]);
+    setConvs(c.conversations);
+    setChannels(ch.channels);
+    setMemory(m.memory);
+    setSkills(s.skills);
+    setTasks(t.tasks);
+    const active = c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
+    setActiveConvId(active?.id ?? null);
+    if (active) {
+      const md = await api(`/api/conversations/${active.id}/messages`);
+      setMsgs(md.messages);
+      const sa = await api(`/api/conversations/${active.id}/shell-approvals`).catch(() => ({
+        approvals: [],
+      }));
+      setShellApprovals(sa.approvals ?? []);
+    } else {
+      setMsgs([]);
+      setShellApprovals([]);
+    }
+    if (ch.channels[0]) {
+      const cu = await api(`/api/channels/${ch.channels[0].id}/users`).catch(() => ({
+        channelUsers: [],
+      }));
+      setChannelUsers(cu.channelUsers);
+    }
+    setLoadingData(false);
+  }, [agent]);
+  useEffect(() => {
+    setAttachments([]);
+    setPickedSkill(null);
+    loadAgentData()
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoadingData(false));
+  }, [loadAgentData]);
+
+  useEffect(() => {
+    if (!orgId) return;
+    Promise.all([
+      api(`/api/organizations/${orgId}/members`),
+      api(`/api/organizations/${orgId}/invitations`),
+    ])
+      .then(([a, b]) => {
+        setMembers(a.members);
+        setInvites(b.invitations);
+      })
+      .catch(() => {});
+  }, [orgId]);
+
+  async function send(e?: React.FormEvent, retry = false, text?: string) {
+    e?.preventDefault();
+    if (!agent) return;
+    const composed = text === undefined && !retry;
+    const ready = attachments.filter((a) => a.status === "siap");
+    if (composed && attachments.some((a) => a.status === "membaca")) return;
+    let content: string;
+    if (retry) content = "/retry";
+    else if (composed) {
+      const hasRepo = ready.some((a) => a.kind === "repo");
+      const body =
+        input.trim() ||
+        (hasRepo
+          ? "Siapkan repositori ini di workspace, lalu jelaskan struktur dan cara menjalankannya."
+          : ready.length
+            ? "Baca lampiran ini dan ringkas isinya."
+            : "");
+      const blocks = ready
+        .flatMap((a) => a.parts)
+        .map((p) => `\n\n[lampiran: ${p.name}]\n${FENCE}\n${p.text}\n${FENCE}`)
+        .join("");
+      const skillPrefix = pickedSkill && body && !body.startsWith("/") ? `/${pickedSkill} ` : "";
+      content = body ? `${skillPrefix}${body}${blocks}` : "";
+    } else content = text ?? "";
+    if (!content.trim() || sending) return;
+    setInput("");
+    if (composed) {
+      setAttachments([]);
+      setPickedSkill(null);
+    }
+    setSending(true);
+    setMsgs((p) => [
+      ...p,
+      { id: crypto.randomUUID(), role: "user", content, createdAt: new Date().toISOString() },
+    ]);
+    try {
+      const d = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ agentId: agent.id, content, retry }),
+      });
+      setEvents(d.toolEvents ?? []);
+      await loadAgentData();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function decideShellApproval(approval: Any, decision: "approved" | "rejected") {
+    if (decidingId) return;
+    setDecidingId(approval.id);
+    try {
+      const d = await api(`/api/shell-approvals/${approval.id}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+      setShellApprovals((p) => p.map((a) => (a.id === approval.id ? d.approval : a)));
+      setShellNotice(
+        decision === "approved"
+          ? "Perintah disetujui. Hasilnya tampil di percakapan."
+          : "Perintah ditolak dan tidak dijalankan.",
+      );
+      await loadAgentData();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setDecidingId(null);
+    }
+  }
+
+  function openSettings(section?: string) {
+    triggerRef.current = document.activeElement as HTMLElement | null;
+    setSettingsSection(section ?? null);
+    setSettingsOpen(true);
+  }
+  function closeSettings() {
+    setSettingsOpen(false);
+  }
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const target = settingsSection ? document.getElementById(settingsSection) : null;
+    if (target) target.scrollIntoView({ block: "start" });
+    const focusable = dialog.querySelector<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    );
+    (target ? dialog : (focusable ?? dialog)).focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSettingsOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (items.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKey);
+      triggerRef.current?.focus?.({ preventScroll: true });
+    };
+  }, [settingsOpen, settingsSection]);
+
+  const usedBytes = () =>
+    attachments.filter((a) => a.status !== "gagal").reduce((n, a) => n + a.bytes, 0);
+
+  async function addFiles(files: File[], folderName?: string) {
+    if (files.length === 0) return;
+    const patch = (id: string, change: Partial<Attachment>) =>
+      setAttachments((p) => p.map((a) => (a.id === id ? { ...a, ...change } : a)));
+    if (folderName) {
+      const id = crypto.randomUUID();
+      const readable = files.filter(isReadable);
+      setAttachments((p) => [
+        ...p,
+        {
+          id,
+          kind: "folder",
+          name: `${folderName}/`,
+          bytes: 0,
+          status: "membaca",
+          done: 0,
+          total: readable.length,
+          skipped: files.length - readable.length,
+          parts: [],
+        },
+      ]);
+      if (readable.length === 0) {
+        patch(id, {
+          status: "gagal",
+          error: "Tidak ada file teks yang bisa dibaca di folder ini.",
+        });
+        return;
+      }
+      const parts: Attachment["parts"] = [];
+      let bytes = 0;
+      let skipped = files.length - readable.length;
+      const budget = MAX_TOTAL_BYTES - usedBytes();
+      for (const f of readable) {
+        if (f.size > MAX_FILE_BYTES || bytes + f.size > budget) {
+          skipped += 1;
+        } else {
+          try {
+            const rel = (f as Any).webkitRelativePath || f.name;
+            parts.push({ name: rel, text: await f.text() });
+            bytes += f.size;
+          } catch {
+            skipped += 1;
+          }
+        }
+        patch(id, { done: parts.length, bytes, skipped });
+      }
+      if (parts.length === 0)
+        patch(id, { status: "gagal", error: "Semua file terlalu besar atau tidak terbaca." });
+      else patch(id, { status: "siap", parts, bytes, done: parts.length, skipped });
+      return;
+    }
+    for (const f of files) {
+      const id = crypto.randomUUID();
+      const base: Attachment = {
+        id,
+        kind: "file",
+        name: f.name,
+        bytes: f.size,
+        status: "membaca",
+        done: 0,
+        total: 1,
+        skipped: 0,
+        parts: [],
+      };
+      if (!isReadable(f)) {
+        setAttachments((p) => [
+          ...p,
+          {
+            ...base,
+            status: "gagal",
+            error: `Format belum didukung. Pakai ${TEXT_EXTENSIONS.join(", ")}.`,
+          },
+        ]);
+      } else if (f.size > MAX_FILE_BYTES) {
+        setAttachments((p) => [
+          ...p,
+          { ...base, status: "gagal", error: `Lebih dari ${formatBytes(MAX_FILE_BYTES)}.` },
+        ]);
+      } else if (usedBytes() + f.size > MAX_TOTAL_BYTES) {
+        setAttachments((p) => [
+          ...p,
+          {
+            ...base,
+            status: "gagal",
+            error: `Total lampiran melebihi ${formatBytes(MAX_TOTAL_BYTES)}.`,
+          },
+        ]);
+      } else {
+        setAttachments((p) => [...p, base]);
+        try {
+          const textBody = await f.text();
+          patch(id, { status: "siap", done: 1, parts: [{ name: f.name, text: textBody }] });
+        } catch {
+          patch(id, { status: "gagal", error: "File tidak bisa dibaca." });
+        }
+      }
+    }
+  }
+
+  function addRepo(pick: PickedRepo) {
+    const { fullName, branch, canPush } = pick;
+    const instruction = [
+      `Repositori GitHub yang dipilih pengguna: ${fullName} (branch ${branch}).`,
+      `Panggil workspace_create dengan repositoryUrl "https://github.com/${fullName}.git" dan branch "${branch}". Akses sudah disediakan server, jangan minta token.`,
+      canPush
+        ? `Setelah mengedit dan menjalankan test, buat commit dengan git_commit. Untuk mengirim ke GitHub, pakai git_push ke branch baru "kataku/<topik>", bukan ke "${branch}". Pengguna harus menyetujui setiap push.`
+        : "Pengguna hanya punya akses baca ke repositori ini. Jangan coba push.",
+    ].join("\n");
+    const key = `github:${fullName}@${branch}`;
+    setAttachments((p) => [
+      ...p.filter((a) => !(a.kind === "repo" && a.parts[0]?.name === key)),
+      {
+        id: crypto.randomUUID(),
+        kind: "repo",
+        name: fullName,
+        detail: `branch ${branch}${canPush ? "" : " · hanya baca"}`,
+        bytes: 0,
+        status: "siap",
+        done: 1,
+        total: 1,
+        skipped: 0,
+        parts: [{ name: key, text: instruction }],
+      },
+    ]);
+    setGithubOpen(false);
+    textareaRef.current?.focus();
+  }
+
+  function closeMenu(restoreFocus = false) {
+    setMenuOpen(false);
+    if (restoreFocus) plusRef.current?.focus();
+  }
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || plusRef.current?.contains(t)) return;
+      setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenuOpen(false);
+        plusRef.current?.focus();
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const items = Array.from(
+          menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+        );
+        if (items.length === 0) return;
+        e.preventDefault();
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        const next =
+          e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+        items[next].focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!shellNotice) return;
+    const t = setTimeout(() => setShellNotice(""), 4000);
+    return () => clearTimeout(t);
+  }, [shellNotice]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "0" && agent && !settingsOpen) {
+        e.preventDefault();
+        send(undefined, false, "/new");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+  useEffect(() => {
+    const el = messagesRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [msgs.length, sending, shellApprovals.length]);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const hasFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  const dragHandlers = {
+    onDragEnter: (e: React.DragEvent) => {
+      if (!agent || !hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current += 1;
+      setDragging(true);
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!agent || !hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) setDragging(false);
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      if (agent) addFiles(Array.from(e.dataTransfer.files));
+    },
+  };
+
+  const skillNames = skills.map((s: Any) => String(s.name).toLowerCase());
+  const busyReading = attachments.some((a) => a.status === "membaca");
+  const readyCount = attachments.filter((a) => a.status === "siap").length;
+  const canSend =
+    !!agent && !sending && !busyReading && (input.trim().length > 0 || readyCount > 0);
+  const filteredConvs = convs.filter((c: Any) =>
+    (c.title ?? "Percakapan").toLowerCase().includes(convQuery.trim().toLowerCase()),
+  );
+  const agentIndex = agent
+    ? Math.max(
+        0,
+        agents.findIndex((a) => a.id === agent.id),
+      ) % 5
+    : 0;
+  const currentOrg = orgs.find((o) => o.id === orgId);
+  const visibleSkills = skills.filter((skill: Any) =>
+    `${skill.name} ${skill.instructions}`.toLowerCase().includes(skillQuery.toLowerCase()),
+  );
+  const initials = (name: string) =>
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w: string) => w[0]?.toUpperCase())
+      .join("") || "K";
+  const suggestions = agent
+    ? [
+        "Ringkas tiket terbuka saya",
+        "Draf laporan mingguan",
+        "Riset kompetitor",
+        "Buat pesan terjadwal",
+      ]
+    : [];
+  return (
+    <div className="layout" data-mobile-tab={mobileTab}>
+      <div className="rail" aria-label="Agent">
+        <span className="rail-logo" aria-hidden="true">
+          [LOGO]
+        </span>
+        <span className="rail-divider" aria-hidden="true" />
+        {agents.map((a, i) => (
+          <button
+            key={a.id}
+            type="button"
+            className={`rail-agent tone-${i % 5} ${agent?.id === a.id ? "active" : ""}`}
+            aria-pressed={agent?.id === a.id}
+            aria-label={`Pilih agent ${a.name}`}
+            title={a.name}
+            onClick={() => {
+              setAgent(a);
+              setMobileTab("chat");
+            }}
+          >
+            <span className="rail-avatar" aria-hidden="true">
+              {initials(a.name)}
+            </span>
+            {agent?.id === a.id && <span className="rail-dot" aria-hidden="true" />}
+          </button>
+        ))}
+        <span className="rail-divider" aria-hidden="true" />
+        <a className="rail-add" href="#agent-baru" aria-label="Buat agent baru">
+          <span aria-hidden="true">+</span>
+        </a>
+        <span className="rail-spacer" aria-hidden="true" />
+        <span className="rail-user" aria-hidden="true" title={user.email}>
+          {initials(user.name ?? user.email ?? "Kamu")}
+        </span>
+      </div>
+      <aside className="sidebar" aria-label="Agent dan organisasi">
+        <div className="workspace-head">
+          <div className="workspace-texts">
+            <strong>{currentOrg ? currentOrg.name : "Organisasi Saya"}</strong>
+            <span>Organisasi · {currentOrg ? currentOrg.role : "memuat"}</span>
+          </div>
+          <button
+            type="button"
+            className="workspace-switch"
+            aria-label="Buka pengaturan organisasi"
+            onClick={() => openSettings()}
+          >
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        </div>
+        <button
+          type="button"
+          className="new-chat"
+          disabled={!agent}
+          onClick={() => send(undefined, false, "/new")}
+        >
+          <Plus size={16} aria-hidden="true" /> Chat baru
+          <span className="new-chat-keys" aria-hidden="true">
+            <kbd>⌘</kbd>
+            <kbd>0</kbd>
+          </span>
+        </button>
+        <nav className="ws-nav" aria-label="Ruang kerja">
+          <button
+            type="button"
+            className="ws-nav-item active"
+            aria-current="page"
+            onClick={() => setMobileTab("chat")}
+          >
+            <MessageCircle size={16} aria-hidden="true" />
+            Chat
+          </button>
+          <button
+            type="button"
+            className="ws-nav-item"
+            aria-expanded={manageOpen}
+            aria-controls="kelola-ruang-kerja"
+            onClick={() => {
+              setManageOpen((o) => !o);
+              setMobileTab("agents");
+            }}
+          >
+            <Users size={16} aria-hidden="true" />
+            Agent
+          </button>
+          <button
+            type="button"
+            className="ws-nav-item"
+            onClick={() => openSettings("pengaturan-terjadwal")}
+          >
+            <History size={16} aria-hidden="true" />
+            Terjadwal
+          </button>
+          <button type="button" className="ws-nav-item" onClick={() => openSettings()}>
+            <Settings2 size={16} aria-hidden="true" />
+            Atur agent
+          </button>
+          <button type="button" className="ws-nav-item" onClick={onDocs}>
+            <BookOpen size={16} aria-hidden="true" />
+            Dokumentasi
+          </button>
+        </nav>
+        <details
+          className="sidebar-manage"
+          id="kelola-ruang-kerja"
+          open={manageOpen}
+          onToggle={(e) => setManageOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary>Kelola ruang kerja</summary>
+          <p className="user-line">{user.email}</p>
+          <p className="side-label" id="org-label">
+            Organisasi
+          </p>
+          <label>
+            <span className="muted">Ruang kerja aktif</span>
+            <select
+              aria-labelledby="org-label"
+              value={orgId}
+              onChange={(e) => {
+                setOrg(e.target.value);
+                setAgent(null);
+              }}
+            >
+              {orgs.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} ({o.role})
+                </option>
+              ))}
+            </select>
+          </label>
+          <form
+            className="row"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newOrgName.trim()) return;
+              await api("/api/organizations", {
+                method: "POST",
+                body: JSON.stringify({ name: newOrgName.trim() }),
+              });
+              setNewOrgName("");
+              loadOrgs();
+            }}
+          >
+            <input
+              value={newOrgName}
+              onChange={(e) => setNewOrgName(e.target.value)}
+              placeholder="Nama organisasi baru"
+              aria-label="Nama organisasi baru"
+            />
+            <button type="submit" className="small">
+              Buat
+            </button>
+          </form>
+          {orgs.length === 0 && (
+            <p className="empty-note">
+              Belum ada organisasi. Organisasi dibuat lagi saat diperlukan.
+            </p>
+          )}
+          <p className="side-label">Agent kamu</p>
+          <div className="col">
+            {agents.length === 0 && (
+              <p className="empty-note">
+                Belum ada agent. Beri nama di bawah, lalu atur identitasnya di panel Pengaturan.
+              </p>
+            )}
+            {agents.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`item agent-item ${agent?.id === a.id ? "active" : ""}`}
+                aria-pressed={agent?.id === a.id}
+                onClick={() => {
+                  setAgent(a);
+                  setMobileTab("chat");
+                }}
+              >
+                <span className="monogram" aria-hidden="true">
+                  {a.name
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w: string) => w[0]?.toUpperCase())
+                    .join("") || "K"}
+                </span>
+                <span className="agent-meta">
+                  {a.name}
+                  <div className="muted">
+                    {a.modelConfig.providerName || "Custom"}/
+                    {a.modelConfig.model || "model belum diisi"}
+                  </div>
+                </span>
+              </button>
+            ))}
+          </div>
+          <form
+            className="row"
+            id="agent-baru"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newAgentName.trim()) return;
+              const d = await api("/api/agents", {
+                method: "POST",
+                body: JSON.stringify({ name: newAgentName.trim() }),
+              });
+              setNewAgentName("");
+              setAgent(d.agent);
+              loadAgents();
+            }}
+          >
+            <input
+              value={newAgentName}
+              onChange={(e) => setNewAgentName(e.target.value)}
+              placeholder="Nama agent baru"
+              aria-label="Nama agent baru"
+            />
+            <button type="submit" className="small">
+              Buat
+            </button>
+          </form>
+        </details>
+        <section className="conv-section" aria-labelledby="conv-label">
+          <div className="conv-head">
+            <h2 className="side-label" id="conv-label">
+              Percakapan terakhir
+            </h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={convSearchOpen ? "Tutup pencarian percakapan" : "Cari percakapan"}
+              aria-expanded={convSearchOpen}
+              disabled={convs.length === 0}
+              onClick={() => {
+                setConvSearchOpen((o) => !o);
+                setConvQuery("");
+              }}
+            >
+              <Search size={15} aria-hidden="true" />
+            </button>
+          </div>
+          {convSearchOpen && (
+            <input
+              className="conv-search"
+              type="search"
+              value={convQuery}
+              autoFocus
+              onChange={(e) => setConvQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setConvSearchOpen(false);
+                  setConvQuery("");
+                }
+              }}
+              placeholder="Cari judul percakapan"
+              aria-label="Cari judul percakapan"
+            />
+          )}
+          {loadingData && convs.length === 0 ? (
+            <p className="conv-note" role="status">
+              Memuat percakapan...
+            </p>
+          ) : convs.length === 0 ? (
+            <p className="conv-note">
+              Belum ada percakapan. Kirim pesan pertama ke {agent ? agent.name : "agent"}.
+            </p>
+          ) : filteredConvs.length === 0 ? (
+            <p className="conv-note" role="status">
+              Tidak ada judul yang cocok dengan “{convQuery}”.
+            </p>
+          ) : (
+            <ul className="conv-list">
+              {filteredConvs.slice(0, convQuery ? 50 : 10).map((c: Any) => (
+                <li key={c.id}>
+                  <button
+                    type="button"
+                    className="conv-item"
+                    aria-current={c.id === activeConvId ? "true" : undefined}
+                    onClick={async () => {
+                      try {
+                        const d = await api(`/api/conversations/${c.id}/messages`);
+                        setMsgs(d.messages);
+                        setActiveConvId(c.id);
+                        const sa = await api(`/api/conversations/${c.id}/shell-approvals`).catch(
+                          () => ({ approvals: [] }),
+                        );
+                        setShellApprovals(sa.approvals ?? []);
+                        setMobileTab("chat");
+                      } catch (e: any) {
+                        setErr(e.message);
+                      }
+                    }}
+                  >
+                    <span className={`conv-avatar tone-${agentIndex}`} aria-hidden="true">
+                      {agent ? initials(agent.name) : "K"}
+                    </span>
+                    <span className="conv-title">{c.title ?? "Percakapan"}</span>
+                    {c.status !== "active" && <span className="visually-hidden">(diarsipkan)</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <div className="sidebar-foot">
+          <div className="sidebar-user">
+            <span className="rail-user" aria-hidden="true">
+              {initials(user.name ?? user.email ?? "Kamu")}
+            </span>
+            <span className="sidebar-user-texts">
+              <strong>{user.name ?? "Nama kamu"}</strong>
+              <span>{currentOrg ? currentOrg.role : "Owner"}</span>
+            </span>
+            <button
+              type="button"
+              className="ghost small sidebar-logout"
+              onClick={async () => {
+                try {
+                  await api("/api/auth/logout", { method: "POST" });
+                  onLogout();
+                } catch (e: any) {
+                  setErr(e.message);
+                }
+              }}
+            >
+              <LogOut size={14} aria-hidden="true" />
+              Keluar
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main
+        className="chat"
+        data-empty={msgs.length === 0 ? "true" : undefined}
+        data-dragging={dragging ? "true" : undefined}
+        {...dragHandlers}
+      >
+        <header>
+          <p className="chat-top-hint">
+            {agent && <strong>{agent.name}</strong>}
+            <span>Percakapan yang sama di dashboard dan Telegram</span>
+          </p>
+          <div className="chat-actions">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Bagikan percakapan"
+              title="Bagikan percakapan"
+              onClick={async () => {
+                try {
+                  if (navigator.share)
+                    await navigator.share({ title: agent?.name, text: msgs.at(-1)?.content });
+                  else await navigator.clipboard.writeText(location.href);
+                } catch (e: any) {
+                  if (e?.name !== "AbortError") setErr("Gagal membagikan percakapan.");
+                }
+              }}
+            >
+              <Share2 size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Salin tautan percakapan"
+              title="Salin tautan percakapan"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(location.href);
+                  setShellNotice("Tautan percakapan disalin.");
+                } catch {
+                  setErr("Gagal menyalin tautan percakapan.");
+                }
+              }}
+            >
+              <Copy size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Buka pengaturan agent"
+              title="Buka pengaturan agent"
+              onClick={() => openSettings()}
+            >
+              <Ellipsis size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        {(err || shellNotice) && (
+          <div className={`chat-banner ${err ? "is-error" : ""}`} role={err ? "alert" : "status"}>
+            {err ? (
+              <CircleAlert size={16} aria-hidden="true" />
+            ) : (
+              <Check size={16} aria-hidden="true" />
+            )}
+            <span>{err || shellNotice}</span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Tutup pemberitahuan"
+              onClick={() => {
+                setErr("");
+                setShellNotice("");
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        <div
+          className="drop-zone"
+          aria-hidden={!dragging}
+          data-visible={dragging ? "true" : undefined}
+        >
+          <span className="drop-icon">
+            <CloudUpload size={22} aria-hidden="true" />
+          </span>
+          <strong>Lepaskan file di sini</strong>
+          <span>
+            {TEXT_EXTENSIONS.map((x) => x.toUpperCase()).join(" · ")} · maks{" "}
+            {formatBytes(MAX_FILE_BYTES)} per file. Untuk folder, pakai menu +.
+          </span>
+        </div>
+        <div className="messages" ref={messagesRef}>
+          {msgs.length === 0 && loadingData && agent && (
+            <p className="loading-note" role="status">
+              Memuat percakapan {agent.name}...
+            </p>
+          )}
+          {msgs.length === 0 && !(loadingData && agent) && (
+            <div className="empty">
+              {agent ? (
+                <>
+                  <span className="empty-avatar" aria-hidden="true">
+                    {initials(agent.name)}
+                  </span>
+                  <strong>{`Mau ${agent.name} kerjakan apa?`}</strong>
+                  <p className="empty-sub">
+                    Agent ini punya prompt, tools, skills, dan memory sendiri.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <strong>Buat agent pertamamu</strong>
+                  <p className="empty-sub">
+                    Beri nama agent dari sidebar, pasang kunci API di Pengaturan, lalu mulai chat di
+                    sini.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+          {msgs.map((m, idx) =>
+            m.role === "user" ? (
+              <div key={m.id} className="msg-row user">
+                {(() => {
+                  const p = parseUserMessage(m.content, skillNames);
+                  return (
+                    <div className="msg user">
+                      {(p.skill || p.attachments.length > 0) && (
+                        <ul className="msg-attached" aria-label="Skill dan lampiran pesan ini">
+                          {p.skill && (
+                            <li>
+                              <ScrollText size={13} aria-hidden="true" />
+                              Skill {p.skill}
+                            </li>
+                          )}
+                          {p.attachments.map((n, i) => (
+                            <li key={`${n}-${i}`}>
+                              {n.startsWith("github:") ? (
+                                <GithubMark size={13} />
+                              ) : (
+                                <FileText size={13} aria-hidden="true" />
+                              )}
+                              {n.startsWith("github:") ? n.slice(7) : n}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {p.text && <span>{p.text}</span>}
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div key={m.id} className="msg-row assistant">
+                <span
+                  className={`msg-avatar tone-${
+                    agent
+                      ? Math.max(
+                          0,
+                          agents.findIndex((a) => a.id === agent.id),
+                        ) % 5
+                      : 0
+                  }`}
+                  aria-hidden="true"
+                >
+                  {agent ? initials(agent.name) : "K"}
+                </span>
+                <div className="msg-col">
+                  <div className="msg-head">
+                    <strong>{agent ? agent.name : "Agent"}</strong>
+                    {agent && (
+                      <span className="model-tag">
+                        {agent.modelConfig.model
+                          ? `${agent.modelConfig.providerName || "Custom"} · model kamu (BYOK)`
+                          : "model belum diisi"}
+                      </span>
+                    )}
+                  </div>
+                  {events.length > 0 && idx === msgs.length - 1 && (
+                    <ul className="msg-chips" aria-label="Tool yang dijalankan">
+                      {events
+                        .filter((e) => e.status !== "running")
+                        .map((e, i) => (
+                          <li key={i} className="chip tool-chip">
+                            <span className="tool-dot" aria-hidden="true" />
+                            <Terminal size={11} aria-hidden="true" />
+                            <span>
+                              {toolLabel(e.name)} ·{" "}
+                              {e.status === "approval_required" ? "menunggu persetujuan" : e.status}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                  <div className={`msg ${m.role}`}>
+                    <AnswerMarkdown text={m.content} />
+                  </div>
+                  <div className="msg-actions">
+                    <span className="msg-actions-left">
+                      <button
+                        type="button"
+                        className="msg-action"
+                        aria-label={`Salin jawaban ${agent ? agent.name : "agent"}`}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(m.content);
+                            setCopiedId(m.id);
+                            setTimeout(() => setCopiedId((c) => (c === m.id ? null : c)), 2000);
+                          } catch {
+                            setErr("Gagal menyalin jawaban. Salin teksnya secara manual.");
+                          }
+                        }}
+                      >
+                        {copiedId === m.id ? (
+                          <Check size={13} aria-hidden="true" />
+                        ) : (
+                          <Copy size={13} aria-hidden="true" />
+                        )}
+                      </button>
+                      {idx === msgs.length - 1 && (
+                        <button
+                          type="button"
+                          className="msg-action"
+                          disabled={sending}
+                          onClick={() => send(undefined, true)}
+                          aria-label="Coba lagi jawaban"
+                          title="Coba lagi jawaban"
+                        >
+                          <RotateCcw size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </span>
+                    <span className="msg-token">token dari kunci API kamu</span>
+                  </div>
+                  <span className="visually-hidden" role="status">
+                    {copiedId === m.id ? "Jawaban tersalin." : ""}
+                  </span>
+                </div>
+              </div>
+            ),
+          )}
+          {shellApprovals.length > 0 && (
+            <div className="shell-approvals">
+              <span className="visually-hidden" role="status">
+                {shellNotice}
+              </span>
+              {shellApprovals.map((a) => (
+                <section
+                  key={a.id}
+                  className="shell-card"
+                  aria-label={
+                    a.kind === "coding" ? "Persetujuan coding agent" : "Persetujuan perintah shell"
+                  }
+                >
+                  <div className="shell-card-head">
+                    <strong>
+                      {a.kind === "coding" && a.status === "pending"
+                        ? "Operasi coding menunggu persetujuan"
+                        : a.kind === "coding" && a.status === "executed"
+                          ? "Operasi coding selesai dijalankan"
+                          : a.kind === "coding" && a.status === "rejected"
+                            ? "Operasi coding ditolak"
+                            : a.status === "pending"
+                              ? "Perintah shell menunggu persetujuan"
+                              : a.status === "executed"
+                                ? "Perintah shell selesai dijalankan"
+                                : a.status === "rejected"
+                                  ? "Perintah shell ditolak"
+                                  : a.status === "expired"
+                                    ? "Persetujuan perintah shell kedaluwarsa"
+                                    : a.status === "approved"
+                                      ? "Perintah shell disetujui"
+                                      : "Perintah shell gagal dijalankan"}
+                    </strong>
+                    <span className="shell-status">{a.status}</span>
+                  </div>
+                  <code className="shell-command">
+                    {a.kind === "coding" ? `${a.toolName}: ${a.command}` : a.command}
+                  </code>
+                  <p className="shell-meta">
+                    Folder kerja: {a.cwd}
+                    {a.status === "pending" &&
+                      ` · berlaku sampai ${new Date(a.expiresAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}
+                  </p>
+                  {a.result && <pre className="shell-result">{a.result}</pre>}
+                  {a.error && (
+                    <p className="error" role="alert">
+                      {a.error}
+                    </p>
+                  )}
+                  {a.status === "pending" && (
+                    <div className="shell-actions">
+                      <button
+                        type="button"
+                        disabled={decidingId === a.id}
+                        onClick={() => decideShellApproval(a, "approved")}
+                      >
+                        Setujui dan jalankan
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={decidingId === a.id}
+                        onClick={() => decideShellApproval(a, "rejected")}
+                      >
+                        Tolak
+                      </button>
+                    </div>
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
+          {sending && (
+            <div className="typing" role="status" aria-label="Agent sedang berpikir">
+              <span />
+              <span />
+              <span />
+            </div>
+          )}
+        </div>
+        <div className="composer-wrap">
+          <div className="composer-anchor">
+            {menuOpen && agent && (
+              <div className="tools-menu" role="menu" aria-label="Tambah ke pesan" ref={menuRef}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <Paperclip size={16} aria-hidden="true" />
+                  <span>Tambah file teks</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    folderInputRef.current?.click();
+                  }}
+                >
+                  <FolderOpen size={16} aria-hidden="true" />
+                  <span>Unggah folder</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    setSkillsOpen(false);
+                    setGithubOpen(true);
+                  }}
+                >
+                  <GithubMark />
+                  <span>Tambah dari GitHub</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu();
+                    setGithubOpen(false);
+                    setSkillsOpen(true);
+                  }}
+                >
+                  <ScrollText size={16} aria-hidden="true" />
+                  <span>Skills</span>
+                  <em>{skills.length}</em>
+                </button>
+              </div>
+            )}
+            {githubOpen && agent && (
+              <GithubPanel
+                codingEnabled={Boolean(agent.modelConfig?.codingTools)}
+                onPick={addRepo}
+                onClose={() => {
+                  setGithubOpen(false);
+                  plusRef.current?.focus();
+                }}
+                onEnableCoding={() => {
+                  setGithubOpen(false);
+                  openSettings("pengaturan-agent");
+                }}
+              />
+            )}
+            {skillsOpen && agent && (
+              <section
+                id="skills-panel"
+                className="skills-panel"
+                aria-label="Skills untuk pesan ini"
+              >
+                <div className="skills-panel-head">
+                  <strong>Skills untuk pesan ini</strong>
+                  <span>{pickedSkill ? "1 dipilih" : `${skills.length} terpasang`}</span>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Tutup daftar skills"
+                    onClick={() => setSkillsOpen(false)}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <label className="skill-search">
+                  <span className="visually-hidden">Cari skill</span>
+                  <Search size={14} aria-hidden="true" />
+                  <input
+                    value={skillQuery}
+                    onChange={(e) => setSkillQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setSkillsOpen(false);
+                    }}
+                    placeholder="Cari skill, misalnya spreadsheet"
+                    autoFocus
+                  />
+                </label>
+                <div className="skill-list">
+                  {skills.length === 0 ? (
+                    <p className="empty-note">
+                      Belum ada skill terpasang. Tambahkan lewat Kelola skills.
+                    </p>
+                  ) : visibleSkills.length === 0 ? (
+                    <p className="empty-note">Tidak ada skill yang cocok dengan “{skillQuery}”.</p>
+                  ) : (
+                    visibleSkills.map((skill: Any) => {
+                      const on = pickedSkill === skill.name;
+                      return (
+                        <button
+                          type="button"
+                          className="skill-row"
+                          key={skill.id}
+                          aria-pressed={on}
+                          onClick={() => setPickedSkill(on ? null : skill.name)}
+                        >
+                          <span className="skill-icon" aria-hidden="true">
+                            <ScrollText size={16} />
+                          </span>
+                          <span className="skill-text">
+                            <strong>{skill.name}</strong>
+                            <span>{skill.instructions}</span>
+                          </span>
+                          <span className="skill-state" aria-hidden="true">
+                            {on ? <Check size={16} /> : <Plus size={16} />}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="skills-panel-foot">
+                  <span>Skill yang dipilih berlaku untuk pesan berikutnya.</span>
+                  <button type="button" onClick={() => openSettings("pengaturan-agent")}>
+                    Kelola skills
+                  </button>
+                </div>
+              </section>
+            )}
+            <form className="composer" onSubmit={send}>
+              {(attachments.length > 0 || pickedSkill) && (
+                <div className="composer-context" aria-label="Konteks pesan ini">
+                  <ul className="attach-list">
+                    {attachments.map((a) => (
+                      <li key={a.id} className={`attach attach-${a.status}`}>
+                        <span className="attach-icon" aria-hidden="true">
+                          {a.status === "gagal" ? (
+                            <CircleAlert size={16} />
+                          ) : a.kind === "repo" ? (
+                            <GithubMark />
+                          ) : a.kind === "folder" ? (
+                            <Folder size={16} />
+                          ) : (
+                            <FileText size={16} />
+                          )}
+                        </span>
+                        <span className="attach-text">
+                          <strong>{a.name}</strong>
+                          <span>
+                            {a.status === "membaca" &&
+                              (a.kind === "folder"
+                                ? `Membaca ${a.done} dari ${a.total} file`
+                                : "Membaca...")}
+                            {a.status === "siap" && a.kind === "repo" && a.detail}
+                            {a.status === "siap" &&
+                              a.kind !== "repo" &&
+                              (a.kind === "folder"
+                                ? `${a.done} file · ${formatBytes(a.bytes)} · siap${a.skipped ? ` · ${a.skipped} dilewati` : ""}`
+                                : `${formatBytes(a.bytes)} · siap`)}
+                            {a.status === "gagal" && (a.error ?? "Gagal dibaca")}
+                          </span>
+                          {a.status === "membaca" && a.kind === "folder" && (
+                            <span className="attach-bar" aria-hidden="true">
+                              <span
+                                style={{
+                                  width: `${Math.round((a.done / Math.max(a.total, 1)) * 100)}%`,
+                                }}
+                              />
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          className="attach-remove"
+                          aria-label={`Hapus lampiran ${a.name}`}
+                          onClick={() => setAttachments((p) => p.filter((x) => x.id !== a.id))}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                    {pickedSkill && (
+                      <li className="attach attach-skill">
+                        <span className="attach-icon" aria-hidden="true">
+                          <ScrollText size={16} />
+                        </span>
+                        <span className="attach-text">
+                          <strong>{pickedSkill}</strong>
+                          <span>Skill untuk pesan ini</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="attach-remove"
+                          aria-label={`Lepas skill ${pickedSkill}`}
+                          onClick={() => setPickedSkill(null)}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+                placeholder={
+                  agent ? `Tulis pesan ke ${agent.name}...` : "Buat atau pilih agent dulu"
+                }
+                aria-label="Pesan untuk agent"
+                disabled={!agent}
+                rows={1}
+              />
+              <div className="composer-bar">
+                <button
+                  type="button"
+                  ref={plusRef}
+                  className="composer-plus"
+                  disabled={!agent}
+                  aria-label="Tambah file, folder, atau skill"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((o) => !o)}
+                >
+                  <Plus size={18} aria-hidden="true" />
+                </button>
+                <ModelPicker
+                  key={agent?.id ?? "no-agent"}
+                  agent={agent}
+                  onSaved={(a: Any) => {
+                    setAgent(a);
+                    loadAgents();
+                  }}
+                  onOpenSettings={() => openSettings("pengaturan-agent")}
+                />
+                {pickedSkill && (
+                  <button
+                    type="button"
+                    className="composer-skill"
+                    aria-expanded={skillsOpen}
+                    aria-controls="skills-panel"
+                    onClick={() => setSkillsOpen((o) => !o)}
+                  >
+                    <ScrollText size={14} aria-hidden="true" />
+                    Skill · 1
+                  </button>
+                )}
+                <span className="composer-actions">
+                  {sending && (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={!agent}
+                      onClick={async () => {
+                        if (agent)
+                          await api("/api/chat/stop", {
+                            method: "POST",
+                            body: JSON.stringify({ agentId: agent.id }),
+                          });
+                      }}
+                    >
+                      Hentikan
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="send-btn"
+                    disabled={!canSend}
+                    aria-label={
+                      sending
+                        ? "Mengirim pesan"
+                        : busyReading
+                          ? "Menunggu lampiran dibaca"
+                          : "Kirim pesan"
+                    }
+                  >
+                    <ArrowUp size={18} aria-hidden="true" />
+                  </button>
+                </span>
+              </div>
+            </form>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              accept={TEXT_EXTENSIONS.map((x) => `.${x}`).join(",")}
+              onChange={(e) => {
+                addFiles(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              hidden
+              tabIndex={-1}
+              {...({ webkitdirectory: "", directory: "" } as Any)}
+              onChange={(e) => {
+                const list = Array.from(e.target.files ?? []);
+                const first = (list[0] as Any)?.webkitRelativePath as string | undefined;
+                addFiles(list, first ? first.split("/")[0] : "folder");
+                e.target.value = "";
+              }}
+            />
+          </div>
+          {msgs.length === 0 && agent && !loadingData && (
+            <div className="suggestions">
+              {suggestions.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className="pill"
+                  onClick={() => send(undefined, false, s)}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="composer-hint">
+            {msgs.length === 0
+              ? "Perintah: /new /stop /status /help /retry /skills /sethome /whoami."
+              : "Agent bisa membuat kesalahan. Periksa informasi penting."}
+          </p>
+        </div>
+      </main>
+
+      {settingsOpen && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeSettings();
+          }}
+        >
+          <section
+            ref={dialogRef}
+            className="settings settings-modal"
+            id="pengaturan-agent"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pengaturan agent dan organisasi"
+            tabIndex={-1}
+          >
+            <div className="settings-head">
+              <div>
+                <strong>Pengaturan</strong>
+                <div className="chat-sub">
+                  {currentOrg
+                    ? `${currentOrg.name}. Peranmu: ${currentOrg.role}.`
+                    : "Pilih organisasi."}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ghost small settings-close"
+                onClick={closeSettings}
+                aria-label="Tutup pengaturan"
+              >
+                Tutup
+              </button>
+            </div>
+            <section>
+              <h3>Anggota organisasi</h3>
+              <div className="col">
+                {members.length === 0 && (
+                  <p className="empty-note">Belum ada anggota yang dimuat.</p>
+                )}
+                {members.map((m) => (
+                  <div key={m.id} className="item">
+                    {m.email} <span className="chip">{m.role}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+            {currentOrg?.role === "owner" && (
+              <section>
+                <h3>Undang anggota</h3>
+                <InviteBox orgId={orgId} invites={invites} refresh={() => loadOrgs()} />
+              </section>
+            )}
+
+            {agent ? (
+              <>
+                <section>
+                  <h3>Identitas agent</h3>
+                  <AgentForm
+                    agent={agent}
+                    onSaved={(a: Agent) => {
+                      setAgent(a);
+                      loadAgents();
+                    }}
+                    onDelete={async () => {
+                      if (confirm("Hapus agent ini?")) {
+                        await api(`/api/agents/${agent.id}`, { method: "DELETE" });
+                        setAgent(null);
+                        loadAgents();
+                      }
+                    }}
+                  />
+                </section>
+                <section>
+                  <h3>Agent coding</h3>
+                  <p className="muted">
+                    Izinkan agent membuat perubahan di workspace Daytona, menjalankan verifikasi,
+                    dan menampilkan diff. Perintah berisiko tetap membutuhkan persetujuanmu.
+                  </p>
+                  <CodingToolsToggle
+                    agent={agent}
+                    onSaved={(a: Agent) => {
+                      setAgent(a);
+                      loadAgents();
+                    }}
+                  />
+                </section>
+                <section>
+                  <h3>Provider model custom</h3>
+                  <p className="muted">
+                    Pakai endpoint yang kompatibel dengan format chat OpenAI. Isi nama provider, ID
+                    model, URL dasar, dan kunci API milikmu.
+                  </p>
+                  <ProviderForm
+                    agent={agent}
+                    onSaved={(a: Agent) => {
+                      setAgent(a);
+                      loadAgents();
+                    }}
+                  />
+                </section>
+                <section>
+                  <h3>Skills</h3>
+                  <div className="col">
+                    {skills.length === 0 && (
+                      <p className="empty-note">Belum ada skill untuk agent ini.</p>
+                    )}
+                    {skills.map((s) => (
+                      <div key={s.id} className="item">
+                        /{s.name}
+                        <div className="muted">{s.instructions}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <SkillForm agentId={agent.id} refresh={loadAgentData} />
+                </section>
+                <section>
+                  <h3>Memory</h3>
+                  <div className="col">
+                    {memory.length === 0 && (
+                      <p className="empty-note">Belum ada catatan memory untuk agent ini.</p>
+                    )}
+                    {memory.map((m) => (
+                      <div key={m.id} className="item">
+                        {m.content}
+                      </div>
+                    ))}
+                  </div>
+                  <MemoryForm agentId={agent.id} refresh={loadAgentData} />
+                </section>
+                <section>
+                  <h3>Koneksi eksternal (API dan MCP)</h3>
+                  <p className="muted">
+                    Aplikasi lain dapat membaca, mencari, menambah, dan menghapus memory agent ini
+                    lewat REST API atau MCP dengan API key per agent. Key hanya tampil sekali saat
+                    dibuat, jadi simpan di tempat aman. Cabut key yang tidak dipakai lagi.
+                  </p>
+                  <ApiKeysPanel agentId={agent.id} agentName={agent.name} />
+                </section>
+                <section id="pengaturan-terjadwal">
+                  <h3>Tugas terjadwal</h3>
+                  <div className="col">
+                    {tasks.length === 0 && (
+                      <p className="empty-note">Belum ada tugas terjadwal untuk agent ini.</p>
+                    )}
+                    {tasks.map((t: Any) => (
+                      <div key={t.id} className="item">
+                        {t.prompt}
+                        <div className="muted">
+                          {t.schedule} · berikutnya: {t.next_run_at ?? "-"}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <TaskForm agentId={agent.id} refresh={loadAgentData} />
+                </section>
+                <section>
+                  <h3>Telegram channel</h3>
+                  <p className="muted">
+                    Satu bot untuk satu agent. Buat bot lewat @BotFather, lalu tempel tokennya.
+                    Webhook membutuhkan PUBLIC_URL yang bisa diakses publik.
+                  </p>
+                  <TelegramForm agentId={agent.id} channels={channels} refresh={loadAgentData} />
+                  <h4>Pengguna channel (wajib punya akun)</h4>
+                  <LinkForm channels={channels} refresh={loadAgentData} />
+                  <div className="col">
+                    {channelUsers.length === 0 && (
+                      <p className="empty-note">Belum ada pengguna channel untuk agent ini.</p>
+                    )}
+                    {channelUsers.map((cu) => (
+                      <div key={cu.id} className="item channel-user">
+                        <div>
+                          <span className={`status-dot ${cu.status}`} aria-hidden="true" />
+                          {cu.email} · TG {cu.externalUserId}{" "}
+                          <span className="chip">
+                            {cu.role}/{cu.status}
+                          </span>
+                        </div>
+                        <div className="row">
+                          {cu.status === "pending" && (
+                            <button
+                              type="button"
+                              className="small"
+                              onClick={async () => {
+                                await api(`/api/channels/${cu.channelId}/users/${cu.id}/approve`, {
+                                  method: "POST",
+                                });
+                                loadAgentData();
+                              }}
+                            >
+                              Approve pairing
+                            </button>
+                          )}
+                          {cu.status !== "revoked" && (
+                            <button
+                              type="button"
+                              className="danger small"
+                              onClick={async () => {
+                                await api(`/api/channels/${cu.channelId}/users/${cu.id}/revoke`, {
+                                  method: "POST",
+                                });
+                                loadAgentData();
+                              }}
+                            >
+                              Cabut izin
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </>
+            ) : (
+              <section>
+                <h3>Identitas agent</h3>
+                <p className="empty-note">Pilih agent dari sidebar untuk mengatur identitasnya.</p>
+              </section>
+            )}
+          </section>
+        </div>
+      )}
+      <nav className="mobile-tabs" aria-label="Panel dashboard">
+        {(
+          [
+            ["agents", "Agent"],
+            ["chat", "Chat"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-selected={mobileTab === key}
+            onClick={() => setMobileTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+        <button type="button" aria-selected={settingsOpen} onClick={() => openSettings()}>
+          Pengaturan
+        </button>
+      </nav>
+    </div>
+  );
+}
+
+function InviteBox({ orgId, invites, refresh }: Any) {
+  const [email, setEmail] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <form
+      className="col"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setErr("");
+        try {
+          await api(`/api/organizations/${orgId}/invitations`, {
+            method: "POST",
+            body: JSON.stringify({ email }),
+          });
+          setEmail("");
+          refresh();
+        } catch (e: any) {
+          setErr(e.message);
+        }
+      }}
+    >
+      <label>
+        Undang anggota lewat email (berlaku 1 hari)
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="member@example.com"
+        />
+      </label>
+      <button type="submit">Kirim undangan</button>
+      {err && <div className="error">{err}</div>}
+      {invites.map((i: Any) => (
+        <div key={i.id} className="item">
+          {i.email} <span className="chip">{i.status}</span>
+          {i.status === "pending" && (
+            <button
+              className="danger"
+              onClick={async () => {
+                await api(`/api/organizations/${orgId}/invitations/${i.id}`, { method: "DELETE" });
+                refresh();
+              }}
+            >
+              Hapus
+            </button>
+          )}
+        </div>
+      ))}
+    </form>
+  );
+}
+function AgentForm({ agent, onSaved, onDelete }: Any) {
+  const [name, setName] = useState(agent.name);
+  const [prompt, setPrompt] = useState(agent.systemPrompt);
+  useEffect(() => {
+    setName(agent.name);
+    setPrompt(agent.systemPrompt);
+  }, [agent]);
+  return (
+    <div className="col">
+      <label>
+        Nama
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        Prompt sistem
+        <textarea rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+      </label>
+      <div className="row">
+        <button
+          onClick={async () => {
+            const d = await api(`/api/agents/${agent.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ name, systemPrompt: prompt }),
+            });
+            onSaved(d.agent);
+          }}
+        >
+          Simpan
+        </button>
+        <button className="danger" onClick={onDelete}>
+          Hapus
+        </button>
+      </div>
+    </div>
+  );
+}
+function CodingToolsToggle({ agent, onSaved }: Any) {
+  const [enabled, setEnabled] = useState(Boolean(agent.modelConfig.codingTools));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setEnabled(Boolean(agent.modelConfig.codingTools));
+    setErr("");
+  }, [agent]);
+  return (
+    <div className="col">
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={saving}
+          onChange={async (e) => {
+            const next = e.target.checked;
+            setEnabled(next);
+            setSaving(true);
+            setErr("");
+            try {
+              const d = await api(`/api/agents/${agent.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  modelConfig: { ...agent.modelConfig, codingTools: next },
+                }),
+              });
+              onSaved(d.agent);
+            } catch (e) {
+              setEnabled(!next);
+              setErr(e instanceof Error ? e.message : "Gagal menyimpan status coding agent.");
+            } finally {
+              setSaving(false);
+            }
+          }}
+        />
+        <span>
+          <strong>{enabled ? "Coding agent aktif" : "Coding agent nonaktif"}</strong>
+          <small className="muted">
+            {enabled
+              ? " Agent dapat bekerja di workspace terisolasi."
+              : " Agent hanya memakai tools percakapan biasa."}
+          </small>
+        </span>
+      </label>
+      {err && (
+        <span className="error" role="alert">
+          {err}
+        </span>
+      )}
+    </div>
+  );
+}
+function ProviderForm({ agent, onSaved }: Any) {
+  const [providerName, setProviderName] = useState(agent.modelConfig.providerName ?? "");
+  const [model, setModel] = useState(agent.modelConfig.model ?? "");
+  const [baseUrl, setBaseUrl] = useState(agent.modelConfig.baseUrl ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setProviderName(agent.modelConfig.providerName ?? "");
+    setModel(agent.modelConfig.model ?? "");
+    setBaseUrl(agent.modelConfig.baseUrl ?? "");
+    setApiKey("");
+    setMsg("");
+    setErr("");
+  }, [agent]);
+  return (
+    <div className="col">
+      <label>
+        Nama provider
+        <input
+          value={providerName}
+          onChange={(e) => setProviderName(e.target.value)}
+          placeholder="Contoh: Provider Saya"
+        />
+      </label>
+      <label>
+        ID model
+        <input
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          placeholder="Contoh: llama-3.3-70b"
+        />
+      </label>
+      <label>
+        URL provider
+        <input
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          placeholder="https://api.contoh.com/v1"
+        />
+      </label>
+      <label>
+        Kunci API (tersimpan terenkripsi, kosongkan bila tidak berubah)
+        <input
+          type="password"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          placeholder="sk-…"
+          autoComplete="off"
+        />
+      </label>
+      <div className="row">
+        <button
+          onClick={async () => {
+            setMsg("");
+            setErr("");
+            try {
+              const name = providerName.trim();
+              const modelId = model.trim();
+              const url = baseUrl.trim().replace(/\/+$/, "");
+              if (!name) throw new Error("Nama provider wajib diisi.");
+              if (!modelId) throw new Error("ID model wajib diisi.");
+              if (!url) throw new Error("URL provider wajib diisi.");
+              let parsed: URL;
+              try {
+                parsed = new URL(url);
+              } catch {
+                throw new Error("URL provider tidak valid.");
+              }
+              if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+                throw new Error("URL provider harus diawali http:// atau https://.");
+              const d = await api(`/api/agents/${agent.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  modelConfig: {
+                    provider: "custom",
+                    providerName: name,
+                    model: modelId,
+                    baseUrl: url,
+                  },
+                }),
+              });
+              onSaved(d.agent);
+              if (apiKey.trim()) {
+                await api(`/api/agents/${agent.id}/credentials`, {
+                  method: "PUT",
+                  body: JSON.stringify({
+                    provider: "custom",
+                    apiKey: apiKey.trim(),
+                    scope: "organization",
+                  }),
+                });
+                setApiKey("");
+              }
+              setMsg("Provider tersimpan.");
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : "Gagal menyimpan provider.");
+            }
+          }}
+        >
+          Simpan provider
+        </button>
+        {msg && (
+          <span className="muted" role="status">
+            {msg}
+          </span>
+        )}
+      </div>
+      {err && (
+        <span className="error" role="alert">
+          {err}
+        </span>
+      )}
+    </div>
+  );
+}
+function SkillForm({ agentId, refresh }: Any) {
+  const [n, setN] = useState("");
+  const [i, setI] = useState("");
+  return (
+    <div className="col">
+      <label>
+        Nama skill
+        <input value={n} onChange={(e) => setN(e.target.value)} />
+      </label>
+      <label>
+        Instruksi
+        <textarea value={i} onChange={(e) => setI(e.target.value)} />
+      </label>
+      <button
+        onClick={async () => {
+          await api(`/api/agents/${agentId}/skills`, {
+            method: "POST",
+            body: JSON.stringify({ name: n, instructions: i }),
+          });
+          setN("");
+          setI("");
+          refresh();
+        }}
+      >
+        Tambah skill
+      </button>
+    </div>
+  );
+}
+function MemoryForm({ agentId, refresh }: Any) {
+  const [v, setV] = useState("");
+  return (
+    <div className="col">
+      <label>
+        Tambah memory
+        <input value={v} onChange={(e) => setV(e.target.value)} />
+      </label>
+      <button
+        onClick={async () => {
+          await api(`/api/agents/${agentId}/memory`, {
+            method: "POST",
+            body: JSON.stringify({ content: v }),
+          });
+          setV("");
+          refresh();
+        }}
+      >
+        Simpan memory
+      </button>
+    </div>
+  );
+}
+function ApiKeysPanel({ agentId, agentName }: { agentId: string; agentName: string }) {
+  type KeyRow = {
+    id: string;
+    name: string;
+    keyPrefix: string;
+    scopes: string[];
+    lastUsedAt?: string | null;
+    createdAt?: string | null;
+    revokedAt?: string | null;
+  };
+  const [keys, setKeys] = useState<KeyRow[]>([]);
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<string[]>(["memory:read", "memory:write", "memory:delete"]);
+  const [newKey, setNewKey] = useState("");
+  const [copied, setCopied] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const mcpUrl = `${location.origin.replace(/:\d+$/, ":3001")}/mcp`;
+  const apiBase = mcpUrl.replace(/\/mcp$/, "");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const d = await api(`/api/agents/${agentId}/api-keys`);
+      setKeys(d.apiKeys ?? []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal memuat API key.");
+    } finally {
+      setLoading(false);
+    }
+  }, [agentId]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  function toggleScope(scope: string, checked: boolean) {
+    setScopes((cur) =>
+      checked ? Array.from(new Set([...cur, scope])) : cur.filter((s) => s !== scope),
+    );
+  }
+
+  async function copyText(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(id);
+    } catch {
+      setCopied("");
+      setError("Gagal menyalin. Salin teksnya secara manual.");
+    }
+  }
+
+  const mcpHttpConfig = JSON.stringify(
+    {
+      mcpServers: {
+        kataku: {
+          url: mcpUrl,
+          headers: { Authorization: "Bearer <API_KEY>" },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const mcpStdioConfig = JSON.stringify(
+    {
+      mcpServers: {
+        kataku: {
+          command: "bun",
+          args: ["run", "apps/mcp-server/src/index.ts"],
+          env: { KATAKU_API_URL: apiBase, KATAKU_API_KEY: "<API_KEY>" },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const activeKeys = keys.filter((k) => !k.revokedAt);
+
+  return (
+    <div className="col">
+      {loading && <p className="empty-note">Memuat API key...</p>}
+      {!loading && keys.length === 0 && (
+        <p className="empty-note">Belum ada API key untuk agent ini.</p>
+      )}
+      {activeKeys.map((k) => (
+        <div key={k.id} className="item api-key-item">
+          <div className="api-key-head">
+            <span className="api-key-name">{k.name}</span>
+            <span className="chip">{k.keyPrefix}...</span>
+          </div>
+          <div className="api-key-scopes">
+            {(k.scopes ?? []).map((s) => (
+              <span key={s} className="chip">
+                {s}
+              </span>
+            ))}
+          </div>
+          <div className="muted api-key-meta">
+            Terakhir dipakai:{" "}
+            {k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString("id-ID") : "belum pernah"}
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="danger small"
+              disabled={busy}
+              onClick={async () => {
+                if (
+                  !confirm(
+                    `Cabut API key "${k.name}"? Aplikasi yang memakainya langsung kehilangan akses.`,
+                  )
+                )
+                  return;
+                setBusy(true);
+                setError("");
+                try {
+                  await api(`/api/agents/${agentId}/api-keys/${k.id}`, { method: "DELETE" });
+                  await load();
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : "Gagal mencabut API key.");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Cabut key
+            </button>
+          </div>
+        </div>
+      ))}
+
+      <form
+        className="col"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setError("");
+          if (!name.trim()) {
+            setError("Nama key wajib diisi.");
+            return;
+          }
+          if (scopes.length === 0) {
+            setError("Pilih minimal satu akses.");
+            return;
+          }
+          setBusy(true);
+          try {
+            const d = await api(`/api/agents/${agentId}/api-keys`, {
+              method: "POST",
+              body: JSON.stringify({ name: name.trim(), scopes }),
+            });
+            setNewKey(d.key ?? "");
+            setName("");
+            await load();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Gagal membuat API key.");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label>
+          Nama key
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Contoh: Claude Desktop"
+          />
+        </label>
+        <fieldset className="scope-fieldset">
+          <legend>Akses memory</legend>
+          {[
+            ["memory:read", "Baca dan cari"],
+            ["memory:write", "Tambah"],
+            ["memory:delete", "Hapus"],
+          ].map(([scope, label]) => (
+            <label key={scope} className="scope-option">
+              <input
+                type="checkbox"
+                checked={scopes.includes(scope)}
+                onChange={(e) => toggleScope(scope, e.target.checked)}
+              />
+              <span className="scope-label">{label}</span>
+              <code className="scope-code">{scope}</code>
+            </label>
+          ))}
+        </fieldset>
+        <div className="row">
+          <button type="submit" disabled={busy}>
+            {busy ? "Membuat..." : "Buat API key"}
+          </button>
+        </div>
+      </form>
+
+      {newKey && (
+        <div className="new-key" role="status">
+          <p>Simpan key ini sekarang. Key hanya tampil sekali dan tidak bisa dilihat lagi.</p>
+          <code className="key-value">{newKey}</code>
+          <div className="row">
+            <button type="button" onClick={() => copyText("key", newKey)}>
+              {copied === "key" ? "Tersalin" : "Salin key"}
+            </button>
+            <button type="button" className="ghost" onClick={() => setNewKey("")}>
+              Saya sudah menyimpannya
+            </button>
+          </div>
+        </div>
+      )}
+
+      <h4>Contoh pemakaian</h4>
+      <p className="muted">
+        REST: ganti <code>&lt;API_KEY&gt;</code> dengan key agent {agentName}. Endpoint:{" "}
+        <code>GET/POST {apiBase}/api/v1/memory</code>,{" "}
+        <code>GET {apiBase}/api/v1/memory?q=...</code>,{" "}
+        <code>DELETE {apiBase}/api/v1/memory/:id</code>. Header:{" "}
+        <code>Authorization: Bearer &lt;API_KEY&gt;</code>.
+      </p>
+      <pre className="code-block">{`curl ${apiBase}/api/v1/memory \\
+  -H "Authorization: Bearer <API_KEY>"`}</pre>
+      <div className="row">
+        <button
+          type="button"
+          className="ghost small"
+          onClick={() =>
+            copyText("curl", `curl ${apiBase}/api/v1/memory -H "Authorization: Bearer <API_KEY>"`)
+          }
+        >
+          {copied === "curl" ? "Tersalin" : "Salin contoh curl"}
+        </button>
+      </div>
+      <p className="muted">MCP lewat HTTP (untuk klien yang mendukung server MCP jarak jauh):</p>
+      <pre className="code-block">{mcpHttpConfig}</pre>
+      <div className="row">
+        <button
+          type="button"
+          className="ghost small"
+          onClick={() => copyText("mcp-http", mcpHttpConfig)}
+        >
+          {copied === "mcp-http" ? "Tersalin" : "Salin konfigurasi MCP HTTP"}
+        </button>
+      </div>
+      <p className="muted">
+        MCP lewat stdio (Claude Desktop dan klien lokal sejenis; jalankan dari folder proyek):
+      </p>
+      <pre className="code-block">{mcpStdioConfig}</pre>
+      <div className="row">
+        <button
+          type="button"
+          className="ghost small"
+          onClick={() => copyText("mcp-stdio", mcpStdioConfig)}
+        >
+          {copied === "mcp-stdio" ? "Tersalin" : "Salin konfigurasi MCP stdio"}
+        </button>
+      </div>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TaskForm({ agentId, refresh }: Any) {
+  const [s, setS] = useState("");
+  const [p, setP] = useState("");
+  return (
+    <div className="col">
+      <label>
+        Jalankan pada (datetime ISO)
+        <input
+          value={s}
+          onChange={(e) => setS(e.target.value)}
+          placeholder="2026-10-28T09:00:00+07:00"
+        />
+      </label>
+      <label>
+        Prompt
+        <input value={p} onChange={(e) => setP(e.target.value)} />
+      </label>
+      <button
+        onClick={async () => {
+          await api(`/api/agents/${agentId}/tasks`, {
+            method: "POST",
+            body: JSON.stringify({ schedule: s, prompt: p }),
+          });
+          setS("");
+          setP("");
+          refresh();
+        }}
+      >
+        Jadwalkan
+      </button>
+    </div>
+  );
+}
+function TelegramForm({ agentId, channels, refresh }: Any) {
+  const [t, setT] = useState("");
+  const [msg, setMsg] = useState("");
+  return (
+    <div className="col">
+      {channels.map((c: Any) => (
+        <div key={c.id} className="item">
+          Telegram · {c.isHome ? "channel utama" : "bukan channel utama"}
+          <button
+            className="ghost"
+            onClick={async () => {
+              await api(`/api/channels/${c.id}/home`, { method: "POST" });
+              refresh();
+            }}
+          >
+            Jadikan home
+          </button>
+        </div>
+      ))}
+      <label>
+        Token bot
+        <input type="password" value={t} onChange={(e) => setT(e.target.value)} />
+      </label>
+      <button
+        onClick={async () => {
+          try {
+            const d = await api(`/api/agents/${agentId}/channels/telegram`, {
+              method: "POST",
+              body: JSON.stringify({ botToken: t }),
+            });
+            setMsg(`Terhubung @${d.channel.botUsername}`);
+            setT("");
+            refresh();
+          } catch (e: any) {
+            setMsg(e.message);
+          }
+        }}
+      >
+        Hubungkan Telegram
+      </button>
+      {msg && <span className="muted">{msg}</span>}
+    </div>
+  );
+}
+function LinkForm({ channels, refresh }: Any) {
+  const [id, setId] = useState("");
+  if (!channels[0])
+    return (
+      <p className="muted">
+        Hubungkan Telegram dulu, lalu tautkan ID numerik Telegram kamu. Kirim pesan ke bot untuk
+        melihat ID tersebut.
+      </p>
+    );
+  return (
+    <div className="col">
+      <label>
+        ID numerik Telegram kamu
+        <input value={id} onChange={(e) => setId(e.target.value)} />
+      </label>
+      <button
+        onClick={async () => {
+          await api(`/api/channels/${channels[0].id}/link`, {
+            method: "POST",
+            body: JSON.stringify({ externalUserId: id }),
+          });
+          setId("");
+          refresh();
+        }}
+      >
+        Tautkan akun saya
+      </button>
+    </div>
+  );
+}

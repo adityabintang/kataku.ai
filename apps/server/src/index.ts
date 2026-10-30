@@ -1,0 +1,1169 @@
+import { Hono } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { cors } from "hono/cors";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
+import { getOwnedAgent, isOrgOwner, requireAuth, requireOrg } from "./auth";
+import { getCodingRuntime } from "./coding/runtime";
+import { config, smtpEnabled } from "./config";
+import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
+import { sql } from "./db";
+import { chatWithAgent, mapAgent, mapMessage, stopRun } from "./engine";
+import { sendMail } from "./mailer";
+import {
+  authorizeUrl,
+  createState,
+  deleteConnection,
+  exchangeCode,
+  fetchViewer,
+  GithubError,
+  getConnection,
+  githubEnabled,
+  installUrl,
+  isRepoName,
+  listBranches,
+  listRepos,
+  revokeGrant,
+  saveConnection,
+  verifyState,
+} from "./github";
+import { handleMcpMessage, isNotification } from "./mcp";
+import {
+  addMemory,
+  deleteMemory,
+  getMemory,
+  listMemory,
+  mapMemoryEntryExternal,
+  searchMemory,
+  validateMemoryContent,
+} from "./memory";
+import { startScheduler } from "./scheduler";
+import { runShellCommand } from "./shell-tool";
+import { botTokenHash, handleTelegramUpdate, telegramApi } from "./telegram";
+
+const app = new Hono();
+app.use(
+  "*",
+  cors({
+    origin: config.appUrl,
+    credentials: true,
+    allowHeaders: ["Content-Type", "Authorization", "X-Organization-Id", "X-Api-Key"],
+    allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+  }),
+);
+app.get("/health", (c) => c.json({ ok: true, smtpEnabled: smtpEnabled() }));
+
+const parse = (s: z.ZodType<any>, b: unknown) => {
+  const r = s.safeParse(b);
+  return r.success ? r.data : null;
+};
+const bad = (c: any, msg = "Invalid request") => c.json({ error: msg }, 400);
+
+async function createSession(c: any, userId: string) {
+  const token = randomToken();
+  await sql`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (${userId}, ${sha256(token)}, now() + interval '30 days')`;
+  setCookie(c, "kataku_session", token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
+  return token;
+}
+async function ensurePersonalOrg(user: any) {
+  const existing =
+    await sql`SELECT organization_id FROM organization_members WHERE user_id=${user.id} LIMIT 1`;
+  if (existing.length) return;
+  const org = await sql<
+    any[]
+  >`INSERT INTO organizations (name) VALUES (${(user.name || user.email.split("@")[0]) + "'s workspace"}) RETURNING *`;
+  await sql`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${org[0].id}, ${user.id}, 'owner')`;
+  return org[0];
+}
+
+// ---------- Auth ----------
+app.post("/api/auth/register", async (c) => {
+  const b = parse(
+    z.object({
+      email: z.string().email(),
+      password: z.string().min(8),
+      name: z.string().optional(),
+    }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const email = b.email.toLowerCase();
+  const exists = await sql`SELECT id FROM users WHERE email=${email}`;
+  if (exists.length) return c.json({ error: "Email already registered" }, 409);
+  const hash = await Bun.password.hash(b.password);
+  const verified = !smtpEnabled();
+  const u = await sql<
+    any[]
+  >`INSERT INTO users (email, name, password_hash, email_verified_at) VALUES (${email}, ${b.name ?? null}, ${hash}, ${verified ? new Date().toISOString() : null}) RETURNING *`;
+  await sql`INSERT INTO auth_identities (user_id, provider, provider_user_id) VALUES (${u[0].id}, 'email', ${email})`;
+  await ensurePersonalOrg(u[0]);
+  if (smtpEnabled()) {
+    const token = randomToken();
+    await sql`INSERT INTO email_tokens (user_id, kind, token_hash, expires_at) VALUES (${u[0].id}, 'verify', ${sha256(token)}, now() + interval '1 day')`;
+    await sendMail(
+      email,
+      "Verify your kataku.ai account",
+      `Verify: ${config.appUrl}/verify-email?token=${token}`,
+    );
+    return c.json({ user: { id: u[0].id, email }, needsVerification: true });
+  }
+  await createSession(c, u[0].id);
+  return c.json({ user: { id: u[0].id, email, name: u[0].name }, needsVerification: false });
+});
+app.post("/api/auth/verify-email", async (c) => {
+  const b = parse(z.object({ token: z.string() }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const rows = await sql<
+    any[]
+  >`UPDATE email_tokens SET used_at=now() WHERE token_hash=${sha256(b.token)} AND kind='verify' AND used_at IS NULL AND expires_at>now() RETURNING user_id`;
+  if (!rows[0]) return c.json({ error: "Invalid or expired token" }, 400);
+  await sql`UPDATE users SET email_verified_at=now() WHERE id=${rows[0].user_id}`;
+  return c.json({ ok: true });
+});
+app.post("/api/auth/login", async (c) => {
+  const b = parse(
+    z.object({ email: z.string().email(), password: z.string() }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const rows = await sql<any[]>`SELECT * FROM users WHERE email=${b.email.toLowerCase()} LIMIT 1`;
+  const u = rows[0];
+  if (!u?.password_hash || !(await Bun.password.verify(b.password, u.password_hash)))
+    return c.json({ error: "Invalid credentials" }, 401);
+  if (smtpEnabled() && !u.email_verified_at) return c.json({ error: "Email not verified" }, 403);
+  await createSession(c, u.id);
+  return c.json({ user: { id: u.id, email: u.email, name: u.name } });
+});
+app.post("/api/auth/logout", async (c) => {
+  deleteCookie(c, "kataku_session", { path: "/" });
+  return c.json({ ok: true });
+});
+app.post("/api/auth/forgot-password", async (c) => {
+  if (!smtpEnabled()) return c.json({ error: "Password reset requires SMTP" }, 400);
+  const b = parse(z.object({ email: z.string().email() }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const rows = await sql<any[]>`SELECT id FROM users WHERE email=${b.email.toLowerCase()}`;
+  if (rows[0]) {
+    const token = randomToken();
+    await sql`INSERT INTO email_tokens (user_id, kind, token_hash, expires_at) VALUES (${rows[0].id}, 'reset', ${sha256(token)}, now() + interval '1 hour')`;
+    await sendMail(
+      b.email,
+      "Reset your kataku.ai password",
+      `Reset: ${config.appUrl}/reset-password?token=${token}`,
+    );
+  }
+  return c.json({ ok: true });
+});
+app.post("/api/auth/reset-password", async (c) => {
+  const b = parse(
+    z.object({ token: z.string(), password: z.string().min(8) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const rows = await sql<
+    any[]
+  >`UPDATE email_tokens SET used_at=now() WHERE token_hash=${sha256(b.token)} AND kind='reset' AND used_at IS NULL AND expires_at>now() RETURNING user_id`;
+  if (!rows[0]) return c.json({ error: "Invalid or expired token" }, 400);
+  await sql`UPDATE users SET password_hash=${await Bun.password.hash(b.password)} WHERE id=${rows[0].user_id}`;
+  return c.json({ ok: true });
+});
+app.get("/api/auth/oauth/github", (c) => {
+  if (!config.github.clientId || !config.github.clientSecret)
+    return c.json({ error: "GitHub OAuth is not configured" }, 503);
+  const state = randomToken(32);
+  setCookie(c, "github_oauth_state", state, {
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: config.publicUrl.startsWith("https://"),
+    path: "/",
+    maxAge: 600,
+  });
+  const params = new URLSearchParams({
+    client_id: config.github.clientId,
+    redirect_uri: `${config.publicUrl}/api/auth/oauth/github/callback`,
+    scope: "read:user user:email",
+    state,
+  });
+  return c.redirect(`https://github.com/login/oauth/authorize?${params}`);
+});
+app.get("/api/auth/oauth/github/callback", async (c) => {
+  if (!config.github.clientId || !config.github.clientSecret)
+    return c.json({ error: "GitHub OAuth is not configured" }, 503);
+  const state = c.req.query("state");
+  const savedState = getCookie(c, "github_oauth_state");
+  if (!state || !savedState || state !== savedState)
+    return c.json({ error: "Invalid OAuth state" }, 400);
+  deleteCookie(c, "github_oauth_state", { path: "/" });
+  const code = c.req.query("code");
+  if (!code) return c.json({ error: "GitHub authorization was cancelled" }, 400);
+
+  const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: config.github.clientId,
+      client_secret: config.github.clientSecret,
+      code,
+      redirect_uri: `${config.publicUrl}/api/auth/oauth/github/callback`,
+    }),
+  });
+  const token = (await tokenResponse.json()) as { access_token?: string; error?: string };
+  if (!tokenResponse.ok || !token.access_token)
+    return c.json({ error: token.error ?? "GitHub token exchange failed" }, 502);
+
+  const githubResponse = await fetch("https://api.github.com/user", {
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token.access_token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "kataku.ai",
+    },
+  });
+  const githubUser = (await githubResponse.json()) as {
+    id?: number;
+    login?: string;
+    name?: string | null;
+    email?: string | null;
+  };
+  if (!githubResponse.ok || !githubUser.id)
+    return c.json({ error: "Unable to read GitHub profile" }, 502);
+
+  let email = githubUser.email;
+  if (!email) {
+    const emailsResponse = await fetch("https://api.github.com/user/emails", {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token.access_token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "kataku.ai",
+      },
+    });
+    const emails = (await emailsResponse.json()) as { email: string; primary: boolean; verified: boolean }[];
+    email = emails.find((item) => item.primary && item.verified)?.email ?? null;
+  }
+  if (!email) return c.json({ error: "Your GitHub account has no verified email" }, 400);
+
+  const identity = await sql<any[]>`
+    SELECT u.* FROM auth_identities i JOIN users u ON u.id=i.user_id
+    WHERE i.provider='github' AND i.provider_user_id=${String(githubUser.id)} LIMIT 1`;
+  let user = identity[0];
+  if (!user) {
+    const existing = await sql<any[]>`SELECT * FROM users WHERE email=${email.toLowerCase()} LIMIT 1`;
+    user = existing[0];
+    if (!user) {
+      const created = await sql<any[]>`
+        INSERT INTO users (email, name, email_verified_at)
+        VALUES (${email.toLowerCase()}, ${githubUser.name ?? githubUser.login ?? null}, now())
+        RETURNING *`;
+      user = created[0];
+      await ensurePersonalOrg(user);
+    }
+    await sql`
+      INSERT INTO auth_identities (user_id, provider, provider_user_id)
+      VALUES (${user.id}, 'github', ${String(githubUser.id)})
+      ON CONFLICT (provider, provider_user_id) DO NOTHING`;
+  }
+  await createSession(c, user.id);
+  return c.redirect(config.appUrl);
+});
+app.get("/api/me", requireAuth, (c) => c.json({ user: c.get("user") }));
+
+// ---------- Organizations & invitations ----------
+app.get("/api/organizations", requireAuth, async (c) => {
+  const u = c.get("user");
+  const rows = await sql<
+    any[]
+  >`SELECT o.id, o.name, o.created_at, m.role FROM organizations o JOIN organization_members m ON m.organization_id=o.id WHERE m.user_id=${u.id} ORDER BY o.created_at`;
+  return c.json({
+    organizations: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      createdAt: r.created_at,
+      role: r.role,
+    })),
+  });
+});
+app.post("/api/organizations", requireAuth, async (c) => {
+  const b = parse(z.object({ name: z.string().min(1) }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const u = c.get("user");
+  const org = await sql<any[]>`INSERT INTO organizations (name) VALUES (${b.name}) RETURNING *`;
+  await sql`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${org[0].id}, ${u.id}, 'owner')`;
+  return c.json({ organization: { id: org[0].id, name: org[0].name, role: "owner" } });
+});
+app.get("/api/organizations/:id/members", requireAuth, requireOrg, async (c) => {
+  const orgId = c.get("orgId");
+  const rows = await sql<
+    any[]
+  >`SELECT u.id, u.email, u.name, m.role FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.organization_id=${orgId}`;
+  return c.json({ members: rows });
+});
+app.get("/api/organizations/:id/invitations", requireAuth, requireOrg, async (c) => {
+  await sql`UPDATE organization_invitations SET status='expired' WHERE status='pending' AND expires_at<=now()`;
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM organization_invitations WHERE organization_id=${c.get("orgId")} ORDER BY created_at DESC`;
+  return c.json({
+    invitations: rows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      email: r.email,
+      role: r.role,
+      status: r.status,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+    })),
+  });
+});
+app.post("/api/organizations/:id/invitations", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const orgId = c.get("orgId");
+  if (!(await isOrgOwner(u.id, orgId))) return c.json({ error: "Owner only" }, 403);
+  const b = parse(z.object({ email: z.string().email() }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const token = randomToken();
+  const inv = await sql<
+    any[]
+  >`INSERT INTO organization_invitations (organization_id, email, token_hash, invited_by_user_id, expires_at) VALUES (${orgId}, ${b.email.toLowerCase()}, ${sha256(token)}, ${u.id}, now() + interval '1 day') RETURNING *`;
+  await sendMail(
+    b.email.toLowerCase(),
+    "You are invited to kataku.ai",
+    `Accept within 1 day: ${config.appUrl}/accept-invitation?token=${token}`,
+  );
+  return c.json({
+    invitation: {
+      id: inv[0].id,
+      email: inv[0].email,
+      status: inv[0].status,
+      expiresAt: inv[0].expires_at,
+    },
+  });
+});
+app.delete("/api/organizations/:id/invitations/:invId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const orgId = c.get("orgId");
+  if (!(await isOrgOwner(u.id, orgId))) return c.json({ error: "Owner only" }, 403);
+  await sql`UPDATE organization_invitations SET status='revoked' WHERE id=${c.req.param("invId")!} AND organization_id=${orgId} AND status='pending'`;
+  return c.json({ ok: true });
+});
+app.post("/api/invitations/accept", requireAuth, async (c) => {
+  const b = parse(z.object({ token: z.string() }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const u = c.get("user");
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM organization_invitations WHERE token_hash=${sha256(b.token)} LIMIT 1`;
+  const inv = rows[0];
+  if (!inv || inv.status !== "pending") return c.json({ error: "Invalid invitation" }, 400);
+  if (new Date(inv.expires_at) <= new Date()) {
+    await sql`UPDATE organization_invitations SET status='expired' WHERE id=${inv.id}`;
+    return c.json({ error: "Invitation expired (1 day)" }, 400);
+  }
+  if (inv.email.toLowerCase() !== u.email.toLowerCase())
+    return c.json(
+      { error: "Invitation is for a different email. Sign up/login with the invited email." },
+      403,
+    );
+  await sql`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${inv.organization_id}, ${u.id}, 'member') ON CONFLICT (organization_id, user_id) DO NOTHING`;
+  await sql`UPDATE organization_invitations SET status='accepted' WHERE id=${inv.id}`;
+  return c.json({ ok: true, organizationId: inv.organization_id });
+});
+
+// ---------- Agents (private per owner) ----------
+app.get("/api/agents", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM agents WHERE organization_id=${c.get("orgId")} AND owner_user_id=${u.id} ORDER BY created_at`;
+  return c.json({ agents: rows.map(mapAgent) });
+});
+app.post("/api/agents", requireAuth, requireOrg, async (c) => {
+  const b = parse(
+    z.object({
+      name: z.string().min(1),
+      avatar: z.string().optional(),
+      systemPrompt: z.string().optional(),
+      modelConfig: z
+        .object({
+          provider: z.string(),
+          providerName: z.string().optional(),
+          model: z.string(),
+          baseUrl: z.string().optional(),
+          codingTools: z.boolean().default(false),
+        })
+        .optional(),
+    }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const u = c.get("user");
+  const modelConfig = b.modelConfig ?? {
+    provider: "custom",
+    providerName: "",
+    model: "",
+    baseUrl: "",
+    codingTools: false,
+  };
+  const r = await sql<
+    any[]
+  >`INSERT INTO agents (organization_id, owner_user_id, name, avatar, system_prompt, model_config) VALUES (${c.get("orgId")}, ${u.id}, ${b.name}, ${b.avatar ?? null}, ${b.systemPrompt ?? "You are a helpful assistant."}, ${sql.json(modelConfig)}) RETURNING *`;
+  return c.json({ agent: mapAgent(r[0]) });
+});
+app.patch("/api/agents/:id", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(
+    z.object({
+      name: z.string().min(1).optional(),
+      avatar: z.string().optional(),
+      systemPrompt: z.string().optional(),
+      modelConfig: z
+        .object({
+          provider: z.string(),
+          providerName: z.string().optional(),
+          model: z.string(),
+          baseUrl: z.string().optional(),
+          codingTools: z.boolean().default(false),
+        })
+        .optional(),
+    }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const r = await sql<
+    any[]
+  >`UPDATE agents SET name=${b.name ?? agent.name}, avatar=${b.avatar ?? agent.avatar}, system_prompt=${b.systemPrompt ?? agent.system_prompt}, model_config=${sql.json(b.modelConfig ?? agent.model_config)} WHERE id=${agent.id} RETURNING *`;
+  return c.json({ agent: mapAgent(r[0]) });
+});
+app.delete("/api/agents/:id", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  await sql`DELETE FROM agents WHERE id=${agent.id}`;
+  return c.json({ ok: true });
+});
+
+// ---------- LLM credentials BYOK (encrypted) ----------
+app.put("/api/agents/:id/credentials", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(
+    z.object({
+      provider: z.string(),
+      apiKey: z.string().min(1),
+      scope: z.enum(["organization", "agent"]).default("organization"),
+    }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  await sql`INSERT INTO llm_credentials (organization_id, agent_id, provider, encrypted_key) VALUES (${c.get("orgId")}, ${b.scope === "agent" ? agent.id : null}, ${b.provider}, ${encryptSecret(b.apiKey)}) ON CONFLICT (organization_id, agent_id, provider) DO UPDATE SET encrypted_key=EXCLUDED.encrypted_key`;
+  return c.json({ ok: true });
+});
+
+app.get("/api/agents/:id/models", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const cfg = agent.model_config ?? {};
+  const baseUrl = String(cfg.baseUrl ?? "").replace(/\/+$/, "");
+  const configuredModel = String(cfg.model ?? "").trim();
+  const configuredList = configuredModel ? [configuredModel] : [];
+  if (!baseUrl) return c.json({ models: configuredList, connected: false, catalogAvailable: false });
+  const rows = await sql<
+    any[]
+  >`SELECT encrypted_key FROM llm_credentials WHERE organization_id=${c.get("orgId")} AND provider=${cfg.provider ?? "custom"} AND (agent_id=${agent.id} OR agent_id IS NULL) ORDER BY agent_id NULLS LAST LIMIT 1`;
+  if (!rows[0]) return c.json({ models: configuredList, connected: false, catalogAvailable: false });
+  let apiKey: string;
+  try {
+    apiKey = decryptSecret(rows[0].encrypted_key);
+  } catch {
+    return c.json(
+      { error: "Kunci API tersimpan tidak bisa dibaca. Simpan ulang provider di Pengaturan." },
+      502,
+    );
+  }
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      if (res.status === 405 || res.status === 404) {
+        return c.json({ models: configuredList, connected: true, catalogAvailable: false });
+      }
+      if (res.status === 401 || res.status === 403) {
+        return c.json(
+          {
+            error:
+              "Kunci API ditolak provider. Periksa kunci API di Pengaturan, token harus punya izin membaca daftar model.",
+          },
+          502,
+        );
+      }
+      return c.json(
+        {
+          error: `Provider menolak daftar model (${res.status}). Periksa URL dan kunci API di Pengaturan.`,
+        },
+        502,
+      );
+    }
+    const data: any = await res.json().catch(() => null);
+    const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+    const ids: string[] = list.map((m: any) => (typeof m === "string" ? m : String(m?.id ?? "")));
+    const models = [...new Set(ids.filter(Boolean))].sort((a: string, b: string) =>
+      a.localeCompare(b),
+    );
+    const merged =
+      configuredModel && !models.includes(configuredModel)
+        ? [configuredModel, ...models]
+        : models;
+    return c.json({ models: merged, connected: true, catalogAvailable: models.length > 0 });
+  } catch {
+    return c.json(
+      {
+        error:
+          "Tidak bisa menghubungi provider. Periksa URL provider di Pengaturan, lalu coba lagi.",
+      },
+      502,
+    );
+  }
+});
+
+// ---------- Skills / memory / tasks ----------
+app.get("/api/agents/:id/skills", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT s.* FROM skills s JOIN agent_skills a ON a.skill_id=s.id WHERE a.agent_id=${agent.id}`;
+  return c.json({
+    skills: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      instructions: r.instructions,
+      createdAt: r.created_at,
+    })),
+  });
+});
+app.post("/api/agents/:id/skills", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(
+    z.object({ name: z.string().min(1), instructions: z.string().min(1) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const s = await sql<
+    any[]
+  >`INSERT INTO skills (name, instructions) VALUES (${b.name.toLowerCase().replace(/\s+/g, "-")}, ${b.instructions}) RETURNING *`;
+  await sql`INSERT INTO agent_skills (agent_id, skill_id) VALUES (${agent.id}, ${s[0].id}) ON CONFLICT DO NOTHING`;
+  return c.json({ skill: { id: s[0].id, name: s[0].name, instructions: s[0].instructions } });
+});
+app.get("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await listMemory(
+    { organizationId: c.get("orgId"), agentId: agent.id, userId: u.id },
+    100,
+  );
+  return c.json({
+    memory: rows.map((r) => ({ id: r.id, content: r.content, createdAt: r.created_at })),
+  });
+});
+app.post("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(
+    z.object({ content: z.string().min(1).max(10000) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const content = validateMemoryContent(b.content);
+  if (!content) return bad(c, "Content must be 1-10000 characters");
+  const row = await addMemory(
+    { organizationId: c.get("orgId"), agentId: agent.id, userId: u.id },
+    content,
+  );
+  return c.json({ memory: { id: row!.id, content: row!.content, createdAt: row!.created_at } });
+});
+
+// ---------- External memory API + API keys + MCP ----------
+
+const UUID_RE_EXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+app.get("/api/agents/:id/api-keys", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT id, name, key_prefix, scopes, expires_at, revoked_at, last_used_at, created_at FROM api_keys WHERE agent_id=${agent.id} AND user_id=${u.id} ORDER BY created_at DESC`;
+  return c.json({
+    apiKeys: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      keyPrefix: r.key_prefix,
+      scopes: r.scopes,
+      expiresAt: r.expires_at,
+      revokedAt: r.revoked_at,
+      lastUsedAt: r.last_used_at,
+      createdAt: r.created_at,
+    })),
+  });
+});
+
+app.post("/api/agents/:id/api-keys", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const raw: any = await c.req.json().catch(() => null);
+  if (!raw || typeof raw.name !== "string" || raw.name.trim().length < 1) return bad(c);
+  const scopes = parseApiKeyScopes(raw.scopes);
+  if (!scopes) return bad(c, "Invalid scopes");
+  const { token, prefix, hash } = generateApiKey();
+  const rows = await sql<
+    any[]
+  >`INSERT INTO api_keys (organization_id, agent_id, user_id, name, key_prefix, key_hash, scopes) VALUES (${c.get("orgId")}, ${agent.id}, ${u.id}, ${raw.name.trim()}, ${prefix}, ${hash}, ${scopes}) RETURNING id, name, key_prefix, scopes, created_at`;
+  const r = rows[0];
+  return c.json(
+    {
+      apiKey: {
+        id: r.id,
+        name: r.name,
+        keyPrefix: r.key_prefix,
+        scopes: r.scopes,
+        createdAt: r.created_at,
+      },
+      key: token,
+    },
+    201,
+  );
+});
+
+app.delete("/api/agents/:id/api-keys/:keyId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const keyId = c.req.param("keyId")!;
+  if (!UUID_RE_EXT.test(keyId)) return c.json({ error: "Invalid API key id" }, 400);
+  const rows = await sql<
+    any[]
+  >`UPDATE api_keys SET revoked_at=now() WHERE id=${keyId} AND agent_id=${agent.id} AND user_id=${u.id} AND revoked_at IS NULL RETURNING id`;
+  if (!rows[0]) return c.json({ error: "API key not found" }, 404);
+  return c.json({ ok: true });
+});
+
+app.get("/api/v1/memory", requireApiKey, requireScope("memory:read"), async (c) => {
+  const k = c.get("apiKey");
+  const scope = { organizationId: k.organizationId, agentId: k.agentId, userId: k.userId };
+  const q = c.req.query("q") ?? c.req.query("query") ?? "";
+  const limitRaw = Number(c.req.query("limit") ?? 50);
+  const rows = q.trim()
+    ? await searchMemory(scope, q, limitRaw)
+    : await listMemory(scope, limitRaw);
+  return c.json({ memory: rows.map(mapMemoryEntryExternal) });
+});
+
+app.get("/api/v1/memory/:id", requireApiKey, requireScope("memory:read"), async (c) => {
+  const id = c.req.param("id")!;
+  if (!UUID_RE_EXT.test(id)) return c.json({ error: "Invalid memory id" }, 400);
+  const k = c.get("apiKey");
+  const row = await getMemory(
+    { organizationId: k.organizationId, agentId: k.agentId, userId: k.userId },
+    id,
+  );
+  if (!row) return c.json({ error: "Memory not found" }, 404);
+  return c.json({ memory: mapMemoryEntryExternal(row) });
+});
+
+app.post("/api/v1/memory", requireApiKey, requireScope("memory:write"), async (c) => {
+  const b = parse(
+    z.object({ content: z.string().min(1).max(10000) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const content = validateMemoryContent(b.content);
+  if (!content) return bad(c, "Content must be 1-10000 characters");
+  const k = c.get("apiKey");
+  const row = await addMemory(
+    { organizationId: k.organizationId, agentId: k.agentId, userId: k.userId },
+    content,
+  );
+  return c.json({ memory: mapMemoryEntryExternal(row!) }, 201);
+});
+
+app.delete("/api/v1/memory/:id", requireApiKey, requireScope("memory:delete"), async (c) => {
+  const id = c.req.param("id")!;
+  if (!UUID_RE_EXT.test(id)) return c.json({ error: "Invalid memory id" }, 400);
+  const k = c.get("apiKey");
+  const deleted = await deleteMemory(
+    { organizationId: k.organizationId, agentId: k.agentId, userId: k.userId },
+    id,
+  );
+  if (!deleted) return c.json({ error: "Memory not found" }, 404);
+  return c.json({ ok: true, deleted: true, id });
+});
+
+app.post("/mcp", requireApiKey, async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (body === null) {
+    return c.json(
+      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+      400,
+    );
+  }
+  const k = c.get("apiKey");
+  const payload = await handleMcpMessage(body, {
+    organizationId: k.organizationId,
+    agentId: k.agentId,
+    userId: k.userId,
+    scopes: k.scopes,
+  });
+  if (payload === null) return c.body(null, 202);
+  if (body && typeof body === "object" && isNotification(body as any)) return c.body(null, 202);
+  return c.json(payload);
+});
+
+app.get("/mcp", (c) =>
+  c.json(
+    { error: "Method Not Allowed. Use POST with an API key.", code: "method_not_allowed" },
+    405,
+  ),
+);
+app.get("/api/agents/:id/tasks", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM scheduled_tasks WHERE agent_id=${agent.id} AND user_id=${u.id} ORDER BY created_at DESC`;
+  return c.json({ tasks: rows });
+});
+app.post("/api/agents/:id/tasks", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(
+    z.object({ schedule: z.string(), prompt: z.string() }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const at = new Date(b.schedule);
+  const r = await sql<
+    any[]
+  >`INSERT INTO scheduled_tasks (organization_id, agent_id, user_id, schedule, prompt, next_run_at) VALUES (${c.get("orgId")}, ${agent.id}, ${u.id}, ${b.schedule}, ${b.prompt}, ${Number.isNaN(at.getTime()) ? null : at.toISOString()}) RETURNING *`;
+  return c.json({ task: r[0] });
+});
+
+// ---------- Chat / conversations ----------
+app.get("/api/agents/:id/conversations", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM conversations WHERE agent_id=${agent.id} AND user_id=${u.id} ORDER BY updated_at DESC LIMIT 50`;
+  return c.json({
+    conversations: rows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      agentId: r.agent_id,
+      userId: r.user_id,
+      title: r.title,
+      status: r.status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    })),
+  });
+});
+app.get("/api/conversations/:id/messages", requireAuth, async (c) => {
+  const u = c.get("user");
+  const conv = await sql<
+    any[]
+  >`SELECT * FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} LIMIT 1`;
+  if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM messages WHERE conversation_id=${conv[0].id} ORDER BY created_at`;
+  return c.json({ messages: rows.map(mapMessage) });
+});
+app.post("/api/chat", requireAuth, requireOrg, async (c) => {
+  const b = parse(
+    z.object({ agentId: z.string(), content: z.string().min(1), retry: z.boolean().optional() }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), b.agentId);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  let content = b.content;
+  if (b.retry || content.trim() === "/retry") {
+    const last = await sql<
+      any[]
+    >`SELECT m.content FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} AND m.role='user' ORDER BY m.created_at DESC LIMIT 1`;
+    if (!last[0]) return c.json({ error: "Nothing to retry" }, 400);
+    content = last[0].content;
+  }
+  const result = await chatWithAgent({
+    orgId: c.get("orgId"),
+    userId: u.id,
+    agent,
+    content,
+    source: "dashboard",
+    channelRole: "owner",
+  });
+  return c.json({
+    conversation: result.conversation,
+    message: result.message,
+    toolEvents: result.toolEvents,
+  });
+});
+app.post("/api/chat/stop", requireAuth, requireOrg, async (c) => {
+  const b: any = await c.req.json().catch(() => ({}));
+  stopRun(b.agentId, c.get("user").id);
+  return c.json({ ok: true });
+});
+
+// ---------- GitHub (GitHub App, user authorization) ----------
+const htmlEscape = (s: string) =>
+  s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+function githubPopupResult(ok: boolean, message: string) {
+  const payload = JSON.stringify({ type: "kataku-github", ok, message }).replace(/</g, "\\u003c");
+  const target = JSON.stringify(config.appUrl).replace(/</g, "\\u003c");
+  return `<!doctype html><html lang="id"><meta charset="utf-8"><title>GitHub</title>
+<body style="font:16px system-ui;margin:48px auto;max-width:420px;padding:0 16px">
+<p>${htmlEscape(message)}</p><p>Jendela ini bisa ditutup.</p>
+<script>try{window.opener&&window.opener.postMessage(${payload},${target})}catch(e){}${ok ? "window.close();" : ""}</script>
+</body></html>`;
+}
+
+app.get("/api/github/status", requireAuth, async (c) => {
+  if (!githubEnabled()) return c.json({ enabled: false, connected: false });
+  const conn = await getConnection(c.get("user").id);
+  return c.json({
+    enabled: true,
+    connected: Boolean(conn),
+    login: conn?.login ?? null,
+    installUrl: installUrl(),
+  });
+});
+
+app.post("/api/github/connect", requireAuth, (c) => {
+  if (!githubEnabled()) return c.json({ error: "Integrasi GitHub belum dikonfigurasi di server." }, 503);
+  return c.json({ url: authorizeUrl(createState(c.get("user").id)) });
+});
+
+app.get("/api/github/callback", requireAuth, async (c) => {
+  if (!githubEnabled()) return c.html(githubPopupResult(false, "Integrasi GitHub belum dikonfigurasi."), 503);
+  const userId = c.get("user").id;
+  const code = c.req.query("code");
+  const state = c.req.query("state");
+  if (c.req.query("error")) return c.html(githubPopupResult(false, "Otorisasi GitHub dibatalkan."), 400);
+  // GitHub calls back without `state` after an app installation. That code is not bound to this
+  // browser session, so it is never exchanged; restart the flow with a fresh state instead.
+  if (!state) return c.redirect(authorizeUrl(createState(userId)));
+  if (!code) return c.html(githubPopupResult(false, "Otorisasi GitHub dibatalkan."), 400);
+  if (!verifyState(state, userId))
+    return c.html(githubPopupResult(false, "Sesi otorisasi tidak valid atau kedaluwarsa. Coba lagi."), 400);
+  try {
+    const tokens = await exchangeCode(code);
+    const viewer = await fetchViewer(tokens.accessToken);
+    await saveConnection(userId, viewer, tokens);
+    return c.html(githubPopupResult(true, `GitHub terhubung sebagai ${viewer.login}.`));
+  } catch {
+    return c.html(githubPopupResult(false, "Gagal menghubungkan GitHub. Coba lagi."), 502);
+  }
+});
+
+async function withGithub<T>(c: any, fn: (token: string) => Promise<T>) {
+  if (!githubEnabled()) return c.json({ error: "Integrasi GitHub belum dikonfigurasi di server." }, 503);
+  const conn = await getConnection(c.get("user").id);
+  if (!conn) return c.json({ error: "GitHub belum terhubung.", code: "not_connected" }, 401);
+  try {
+    return c.json(await fn(conn.token));
+  } catch (err) {
+    if (err instanceof GithubError && err.status === 401) {
+      await deleteConnection(c.get("user").id);
+      return c.json({ error: "Akses GitHub berakhir. Hubungkan ulang.", code: "not_connected" }, 401);
+    }
+    if (err instanceof GithubError && (err.status === 403 || err.status === 429))
+      return c.json({ error: "Batas permintaan GitHub tercapai. Coba lagi sebentar lagi." }, 429);
+    if (err instanceof GithubError && err.status === 404)
+      return c.json({ error: "Repositori tidak ditemukan atau tidak bisa diakses." }, 404);
+    return c.json({ error: "GitHub sedang tidak bisa dihubungi." }, 502);
+  }
+}
+
+app.get("/api/github/repos", requireAuth, (c) => withGithub(c, (token) => listRepos(token)));
+
+app.get("/api/github/repos/:owner/:repo/branches", requireAuth, (c) => {
+  const owner = c.req.param("owner")!;
+  const repo = c.req.param("repo")!;
+  if (!isRepoName(owner) || !isRepoName(repo)) return bad(c, "Nama repositori tidak valid");
+  return withGithub(c, async (token) => ({ branches: await listBranches(token, owner, repo) }));
+});
+
+app.delete("/api/github/connection", requireAuth, async (c) => {
+  const userId = c.get("user").id;
+  if (githubEnabled()) {
+    const conn = await getConnection(userId);
+    if (conn) await revokeGrant(conn.token);
+  }
+  await deleteConnection(userId);
+  return c.json({ ok: true });
+});
+
+// ---------- Shell approvals (human-in-the-loop) ----------
+const mapShellApproval = (r: any) => ({
+  id: r.id,
+  conversationId: r.conversation_id,
+  agentId: r.agent_id,
+  command: r.command,
+  cwd: r.cwd,
+  status: r.status,
+  result: r.result ?? null,
+  error: r.error ?? null,
+  expiresAt: r.expires_at,
+  decidedAt: r.decided_at ?? null,
+  executedAt: r.executed_at ?? null,
+  createdAt: r.created_at,
+  kind: r.kind ?? "shell",
+  toolName: r.tool_name ?? null,
+  workspaceId: r.workspace_id ?? null,
+});
+
+async function expireStaleApprovals(conversationId: string) {
+  await sql`UPDATE shell_approvals SET status='expired' WHERE conversation_id=${conversationId} AND status='pending' AND expires_at <= now()`;
+}
+
+app.get("/api/conversations/:id/shell-approvals", requireAuth, async (c) => {
+  const u = c.get("user");
+  const conv = await sql<
+    any[]
+  >`SELECT * FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} LIMIT 1`;
+  if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
+  await expireStaleApprovals(conv[0].id);
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM shell_approvals WHERE conversation_id=${conv[0].id} ORDER BY created_at DESC`;
+  return c.json({ approvals: rows.map(mapShellApproval) });
+});
+
+app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) => {
+  const b = parse(
+    z.object({ decision: z.enum(["approved", "rejected"]) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const u = c.get("user");
+  const orgId = c.get("orgId");
+  const rows = await sql<
+    any[]
+  >`SELECT * FROM shell_approvals WHERE id=${c.req.param("id")!} AND organization_id=${orgId} AND user_id=${u.id} LIMIT 1`;
+  const approval = rows[0];
+  if (!approval) return c.json({ error: "Approval not found" }, 404);
+  if (approval.status !== "pending")
+    return c.json({ error: "Persetujuan ini sudah diputuskan." }, 409);
+  if (new Date(approval.expires_at).getTime() <= Date.now()) {
+    await sql`UPDATE shell_approvals SET status='expired' WHERE id=${approval.id}`;
+    return c.json({ error: "Persetujuan ini sudah kedaluwarsa." }, 409);
+  }
+  if (b.decision === "rejected") {
+    await sql`UPDATE shell_approvals SET status='rejected', decided_at=now() WHERE id=${approval.id}`;
+    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Perintah ditolak dan tidak dijalankan: \`${approval.command}\``}, 'dashboard')`;
+    const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
+    return c.json({ approval: mapShellApproval(after[0]) });
+  }
+  await sql`UPDATE shell_approvals SET status='approved', decided_at=now() WHERE id=${approval.id}`;
+  if (approval.kind === "coding") {
+    let result: any;
+    try {
+      result = JSON.parse(
+        await getCodingRuntime().runApproved(
+          approval.tool_name,
+          approval.tool_args,
+          {
+            orgId: approval.organization_id,
+            agentId: approval.agent_id,
+            userId: approval.user_id,
+            conversationId: approval.conversation_id,
+          },
+          undefined,
+          approval.workspace_id,
+        ),
+      );
+    } catch (err) {
+      result = {
+        ok: false,
+        error: { code: "backend_error", message: err instanceof Error ? err.message : String(err) },
+      };
+    }
+    const output = result.stdout ?? JSON.stringify(result);
+    const failed = !result.ok;
+    await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? (result.error?.message ?? output) : null}, executed_at=now() WHERE id=${approval.id}`;
+    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Coding tool \`${approval.tool_name}\` ${failed ? "gagal" : "selesai"}:\n\n${output}`}, 'dashboard')`;
+    await sql`UPDATE conversations SET updated_at=now() WHERE id=${approval.conversation_id}`;
+    const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
+    return c.json({ approval: mapShellApproval(after[0]) });
+  }
+  const output = await runShellCommand(approval.command);
+  const failed = output.startsWith("Perintah gagal dijalankan:");
+  await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? output : null}, executed_at=now() WHERE id=${approval.id}`;
+  await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Hasil perintah \`${approval.command}\`:\n\n${output}`}, 'dashboard')`;
+  await sql`UPDATE conversations SET updated_at=now() WHERE id=${approval.conversation_id}`;
+  const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
+  return c.json({ approval: mapShellApproval(after[0]) });
+});
+
+// ---------- Channels: Telegram (1 bot per agent) ----------
+app.get("/api/agents/:id/channels", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT id, organization_id, agent_id, type, is_home, created_at, config FROM channels WHERE agent_id=${agent.id}`;
+  return c.json({
+    channels: rows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      agentId: r.agent_id,
+      type: r.type,
+      isHome: r.is_home,
+      status: "connected",
+      createdAt: r.created_at,
+    })),
+  });
+});
+app.post("/api/agents/:id/channels/telegram", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(z.object({ botToken: z.string().min(10) }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const me = await telegramApi(b.botToken, "getMe", {});
+  const hash = botTokenHash(b.botToken);
+  const dup = await sql`SELECT id FROM channels WHERE bot_token_hash=${hash}`;
+  if (dup.length)
+    return c.json({ error: "Bot token already used by another channel (1 bot per agent)" }, 409);
+  const webhookUrl = `${config.publicUrl}/webhooks/telegram`;
+  const ch = await sql<
+    any[]
+  >`INSERT INTO channels (organization_id, agent_id, type, credentials_encrypted, bot_token_hash, config) VALUES (${c.get("orgId")}, ${agent.id}, 'telegram', ${encryptSecret(b.botToken)}, ${hash}, ${sql.json({ botUsername: me.username, webhookUrl })}) ON CONFLICT (agent_id, type) DO UPDATE SET credentials_encrypted=EXCLUDED.credentials_encrypted, bot_token_hash=EXCLUDED.bot_token_hash, config=EXCLUDED.config RETURNING *`;
+  // Webhook carries channel id in secret path segment via query for multi-bot routing
+  await telegramApi(b.botToken, "setWebhook", { url: `${webhookUrl}/${ch[0].id}` }).catch((e) =>
+    console.error("setWebhook failed (set PUBLIC_URL to reachable URL)", e),
+  );
+  return c.json({
+    channel: { id: ch[0].id, type: "telegram", botUsername: me.username, isHome: ch[0].is_home },
+  });
+});
+app.get("/api/channels/:id/users", requireAuth, async (c) => {
+  const ch = await sql<
+    any[]
+  >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
+  if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
+  const rows = await sql<
+    any[]
+  >`SELECT cu.*, u.email FROM channel_users cu JOIN users u ON u.id=cu.user_id WHERE cu.channel_id=${ch[0].id}`;
+  return c.json({
+    channelUsers: rows.map((r) => ({
+      id: r.id,
+      channelId: r.channel_id,
+      userId: r.user_id,
+      email: r.email,
+      externalUserId: r.external_user_id,
+      role: r.role,
+      status: r.status,
+      method: r.method,
+    })),
+  });
+});
+// Link own Telegram ID to account, then owner approves (creates pending pairing for owner to approve)
+app.post("/api/channels/:id/link", requireAuth, async (c) => {
+  const b = parse(
+    z.object({ externalUserId: z.string().min(1) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const ch = await sql<any[]>`SELECT * FROM channels WHERE id=${c.req.param("id")!} LIMIT 1`;
+  if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
+  const u = c.get("user");
+  const isOwnerAgent =
+    (await sql`SELECT 1 FROM agents WHERE id=${ch[0].agent_id} AND owner_user_id=${u.id}`).length >
+    0;
+  const role = isOwnerAgent ? "owner" : "member";
+  const status = isOwnerAgent ? "allowed" : "pending";
+  const r = await sql<
+    any[]
+  >`INSERT INTO channel_users (channel_id, user_id, external_user_id, role, status, method) VALUES (${ch[0].id}, ${u.id}, ${b.externalUserId}, ${role}, ${status}, 'pairing') ON CONFLICT (channel_id, external_user_id) DO UPDATE SET user_id=EXCLUDED.user_id RETURNING *`;
+  return c.json({ channelUser: r[0], needsApproval: !isOwnerAgent });
+});
+app.post("/api/channels/:id/users/:cuId/approve", requireAuth, async (c) => {
+  const ch = await sql<
+    any[]
+  >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
+  if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
+  await sql`UPDATE channel_users SET status='allowed' WHERE id=${c.req.param("cuId")!} AND channel_id=${ch[0].id}`;
+  return c.json({ ok: true });
+});
+app.post("/api/channels/:id/users/:cuId/revoke", requireAuth, async (c) => {
+  const ch = await sql<
+    any[]
+  >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
+  if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
+  await sql`UPDATE channel_users SET status='revoked' WHERE id=${c.req.param("cuId")!} AND channel_id=${ch[0].id}`;
+  return c.json({ ok: true });
+});
+app.post("/api/channels/:id/home", requireAuth, async (c) => {
+  const ch = await sql<
+    any[]
+  >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
+  if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
+  await sql`UPDATE channels SET is_home=false WHERE agent_id=${ch[0].agent_id}`;
+  await sql`UPDATE channels SET is_home=true WHERE id=${ch[0].id}`;
+  return c.json({ ok: true });
+});
+
+app.post("/webhooks/telegram/:channelId", async (c) => {
+  const ch = await sql<any[]>`SELECT * FROM channels WHERE id=${c.req.param("channelId")!} LIMIT 1`;
+  if (!ch[0]) return c.json({ ok: true });
+  const update = await c.req.json().catch(() => null);
+  if (update)
+    handleTelegramUpdate(ch[0], update).catch((e) => console.error("telegram update failed", e));
+  return c.json({ ok: true });
+});
+
+app.post("/webhooks/github", async (c) => {
+  if (!config.github.webhookSecret) return c.json({ error: "GitHub webhook is not configured" }, 503);
+  const signature = c.req.header("X-Hub-Signature-256") ?? "";
+  const body = await c.req.text();
+  const expected = `sha256=${createHmac("sha256", config.github.webhookSecret).update(body).digest("hex")}`;
+  const valid =
+    signature.length === expected.length &&
+    timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  if (!valid) return c.json({ error: "Invalid webhook signature" }, 401);
+  const event = c.req.header("X-GitHub-Event") ?? "unknown";
+  const delivery = c.req.header("X-GitHub-Delivery") ?? "unknown";
+  console.log(`GitHub webhook received: ${event} (${delivery})`);
+  return c.json({ ok: true });
+});
+
+startScheduler();
+export default { port: config.port, fetch: app.fetch };
+console.log(
+  `kataku server listening on :${config.port} (SMTP ${smtpEnabled() ? "on" : "off — verification disabled"})`,
+);
