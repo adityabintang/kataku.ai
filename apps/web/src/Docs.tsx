@@ -846,10 +846,18 @@ export default function Docs({ onLogin, onRegister, onBack, loggedIn = false }: 
               <h3>Memanggil skill</h3>
               <p>
                 Ketik <code>/skills</code> untuk melihat skill yang terpasang. Panggil skill dengan
-                menulis <code>/</code> diikuti nama skillnya di awal pesan, misalnya{" "}
-                <code>/caption-produk buat tiga pilihan caption untuk peluncuran besok</code>.
+                menulis <code>/</code> diikuti nama skillnya di awal pesan, atau gunakan{" "}
+                <code>/skill nama-skill</code> bila pesan juga memiliki argumen. Contoh:{" "}
+                <code>/skill caption-produk buat tiga pilihan caption untuk peluncuran besok</code>.
                 Instruksi skill diterapkan pada pesan tersebut. Skill satu agent tidak berlaku untuk
                 agent lain.
+              </p>
+              <h3>Delegasi ke agent spesialis</h3>
+              <p>
+                Agent dapat meminta bantuan satu agent lain dalam organisasi yang sama untuk satu
+                tugas terarah. Beri nama agent spesialis dan tugasnya, misalnya{" "}
+                <code>delegasikan riset kompetitor ke agent Researcher</code>. Agent spesialis
+                mengembalikan hasil ke agent utama dan tidak dapat mendelegasikan lagi.
               </p>
             </section>
 

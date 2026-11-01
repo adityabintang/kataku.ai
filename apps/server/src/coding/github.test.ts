@@ -101,7 +101,13 @@ describe("git_push", () => {
       "git push origin HEAD:kataku/fix",
     );
     expect(describeApproval("git_push", {})).toContain("(branch aktif)");
-    expect(describeApproval("apply_patch", {})).toBe("apply_patch");
+    expect(describeApproval("apply_patch", {})).toBe("Ubah file di workspace");
+    expect(describeApproval("apply_patch", { ops: [{ path: "landing/index.html" }] })).toBe(
+      "Ubah file: landing/index.html",
+    );
+    expect(describeApproval("command_run", { command: "bun test", cwd: "apps/server" })).toBe(
+      "bun test (di apps/server)",
+    );
   });
 
   test("a workspace without push support reports it instead of crashing", async () => {

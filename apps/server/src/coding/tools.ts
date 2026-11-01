@@ -202,9 +202,28 @@ const TOOL_NAMES = new Set(CODING_TOOLS.map((t) => t.name));
 
 /** Text shown to the user on an approval card. Must say what will really happen. */
 export function describeApproval(name: string, args: unknown): string {
+  const record = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
   if (name === "git_push") {
-    const branch = (args as { branch?: unknown } | null)?.branch;
+    const branch = record.branch;
     return `git push origin HEAD:${typeof branch === "string" && branch ? branch : "(branch aktif)"}`;
+  }
+  if (name === "command_run") {
+    const command = typeof record.command === "string" && record.command.trim() ? record.command.trim() : "perintah";
+    const cwd = typeof record.cwd === "string" && record.cwd.trim() && record.cwd !== "." ? ` (di ${record.cwd.trim()})` : "";
+    return `${command}${cwd}`;
+  }
+  if (name === "apply_patch") {
+    const ops = Array.isArray(record.ops) ? record.ops : [];
+    const paths = ops
+      .map((op) => (op && typeof op === "object" ? String((op as Record<string, unknown>).path ?? "") : ""))
+      .filter(Boolean);
+    if (!paths.length) return "Ubah file di workspace";
+    const shown = paths.slice(0, 3).join(", ");
+    return paths.length > 3 ? `Ubah file: ${shown}, +${paths.length - 3} file` : `Ubah file: ${shown}`;
+  }
+  if (name === "git_commit") {
+    const message = typeof record.message === "string" && record.message.trim() ? record.message.trim().slice(0, 120) : "";
+    return message ? `git commit: ${message}` : "git commit";
   }
   return name;
 }

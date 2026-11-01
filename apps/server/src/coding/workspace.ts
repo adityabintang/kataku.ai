@@ -1,3 +1,4 @@
+import { stripTerminalControls } from "../terminal";
 import type { ToolError, ToolExecutionResult } from "./types";
 
 export const MAX_OUTPUT_CHARS = 20_000;
@@ -74,7 +75,7 @@ export function sanitizeOutput(
   text: string,
   max = MAX_OUTPUT_CHARS,
 ): { text: string; truncated: boolean } {
-  return truncate(redactSecrets(text), max);
+  return truncate(redactSecrets(stripTerminalControls(text)), max);
 }
 
 export function shellQuote(s: string): string {

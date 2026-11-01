@@ -10,6 +10,7 @@ import { config, smtpEnabled } from "./config";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
 import { sql } from "./db";
 import { chatWithAgent, mapAgent, mapMessage, stopRun } from "./engine";
+import { normalizeMarkdownAnswer } from "./markdown";
 import { sendMail } from "./mailer";
 import {
   authorizeUrl,
@@ -36,11 +37,18 @@ import {
   listMemory,
   mapMemoryEntryExternal,
   searchMemory,
+  setMemoryPinned,
   validateMemoryContent,
 } from "./memory";
 import { startScheduler } from "./scheduler";
 import { runShellCommand } from "./shell-tool";
-import { botTokenHash, handleTelegramUpdate, telegramApi } from "./telegram";
+import { listAgentSkills, mapSkill } from "./skills";
+import {
+  botTokenHash,
+  handleTelegramUpdate,
+  telegramApi,
+  verifyTelegramWebhookSecret,
+} from "./telegram";
 
 const app = new Hono();
 app.use(
@@ -542,32 +550,77 @@ app.get("/api/agents/:id/skills", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
   const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
   if (!agent) return c.json({ error: "Agent not found" }, 404);
-  const rows = await sql<
-    any[]
-  >`SELECT s.* FROM skills s JOIN agent_skills a ON a.skill_id=s.id WHERE a.agent_id=${agent.id}`;
-  return c.json({
-    skills: rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      instructions: r.instructions,
-      createdAt: r.created_at,
-    })),
-  });
+  const rows = await listAgentSkills(agent.id);
+  return c.json({ skills: rows.map(mapSkill) });
 });
 app.post("/api/agents/:id/skills", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
   const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
   if (!agent) return c.json({ error: "Agent not found" }, 404);
   const b = parse(
-    z.object({ name: z.string().min(1), instructions: z.string().min(1) }),
+    z.object({
+      name: z.string().min(1),
+      description: z.string().max(500).optional().default(""),
+      instructions: z.string().min(1),
+      enabled: z.boolean().optional(),
+      source: z.string().max(40).optional(),
+    }),
     await c.req.json().catch(() => null),
   );
   if (!b) return bad(c);
   const s = await sql<
     any[]
-  >`INSERT INTO skills (name, instructions) VALUES (${b.name.toLowerCase().replace(/\s+/g, "-")}, ${b.instructions}) RETURNING *`;
+  >`INSERT INTO skills (name, description, instructions, enabled, source) VALUES (${b.name.toLowerCase().replace(/\s+/g, "-")}, ${b.description ?? ""}, ${b.instructions}, ${b.enabled ?? true}, ${b.source ?? "user"}) RETURNING *`;
   await sql`INSERT INTO agent_skills (agent_id, skill_id) VALUES (${agent.id}, ${s[0].id}) ON CONFLICT DO NOTHING`;
-  return c.json({ skill: { id: s[0].id, name: s[0].name, instructions: s[0].instructions } });
+  return c.json({
+    skill: { id: s[0].id, name: s[0].name, description: s[0].description, instructions: s[0].instructions },
+  });
+});
+app.patch("/api/agents/:id/skills/:skillId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const skillId = c.req.param("skillId")!;
+  const assigned = await sql<
+    any[]
+  >`SELECT 1 FROM agent_skills WHERE agent_id=${agent.id} AND skill_id=${skillId} LIMIT 1`;
+  if (!assigned[0]) return c.json({ error: "Skill not found" }, 404);
+  const b = parse(
+    z.object({
+      name: z.string().min(1).optional(),
+      description: z.string().max(500).optional(),
+      instructions: z.string().min(1).optional(),
+      enabled: z.boolean().optional(),
+    }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c);
+  const rows = await sql<any[]>`
+    UPDATE skills SET
+      name=COALESCE(${b.name?.toLowerCase().replace(/\s+/g, "-") ?? null}, name),
+      description=COALESCE(${b.description ?? null}, description),
+      instructions=COALESCE(${b.instructions ?? null}, instructions),
+      enabled=COALESCE(${b.enabled ?? null}, enabled)
+    WHERE id=${skillId} RETURNING *`;
+  return c.json({
+    skill: {
+      id: rows[0].id,
+      name: rows[0].name,
+      description: rows[0].description,
+      instructions: rows[0].instructions,
+    },
+  });
+});
+app.delete("/api/agents/:id/skills/:skillId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const skillId = c.req.param("skillId")!;
+  const del = await sql`
+    DELETE FROM skills WHERE id=${skillId}
+    AND id IN (SELECT skill_id FROM agent_skills WHERE agent_id=${agent.id})
+    RETURNING id`;
+  return c.json({ deleted: del.length > 0 });
 });
 app.get("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
@@ -578,7 +631,12 @@ app.get("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
     100,
   );
   return c.json({
-    memory: rows.map((r) => ({ id: r.id, content: r.content, createdAt: r.created_at })),
+    memory: rows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      pinned: r.pinned ?? false,
+      createdAt: r.created_at,
+    })),
   });
 });
 app.post("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
@@ -596,7 +654,34 @@ app.post("/api/agents/:id/memory", requireAuth, requireOrg, async (c) => {
     { organizationId: c.get("orgId"), agentId: agent.id, userId: u.id },
     content,
   );
-  return c.json({ memory: { id: row!.id, content: row!.content, createdAt: row!.created_at } });
+  return c.json({
+    memory: { id: row!.id, content: row!.content, pinned: row!.pinned ?? false, createdAt: row!.created_at },
+  });
+});
+app.patch("/api/agents/:id/memory/:memoryId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const b = parse(z.object({ pinned: z.boolean() }), await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const ok = await setMemoryPinned(
+    { organizationId: c.get("orgId"), agentId: agent.id, userId: u.id },
+    c.req.param("memoryId")!,
+    b.pinned,
+  );
+  if (!ok) return c.json({ error: "Memory not found" }, 404);
+  return c.json({ ok: true });
+});
+app.delete("/api/agents/:id/memory/:memoryId", requireAuth, requireOrg, async (c) => {
+  const u = c.get("user");
+  const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const ok = await deleteMemory(
+    { organizationId: c.get("orgId"), agentId: agent.id, userId: u.id },
+    c.req.param("memoryId")!,
+  );
+  if (!ok) return c.json({ error: "Memory not found" }, 404);
+  return c.json({ ok: true });
 });
 
 // ---------- External memory API + API keys + MCP ----------
@@ -799,6 +884,38 @@ app.get("/api/conversations/:id/messages", requireAuth, async (c) => {
   >`SELECT * FROM messages WHERE conversation_id=${conv[0].id} ORDER BY created_at`;
   return c.json({ messages: rows.map(mapMessage) });
 });
+app.patch("/api/conversations/:id", requireAuth, async (c) => {
+  const b = parse(
+    z.object({ title: z.string().trim().min(1).max(120) }),
+    await c.req.json().catch(() => null),
+  );
+  if (!b) return bad(c, "Judul percakapan wajib diisi dan maksimal 120 karakter");
+  const u = c.get("user");
+  const rows = await sql<
+    any[]
+  >`UPDATE conversations SET title=${b.title}, updated_at=now() WHERE id=${c.req.param("id")!} AND user_id=${u.id} RETURNING *`;
+  if (!rows[0]) return c.json({ error: "Conversation not found" }, 404);
+  return c.json({
+    conversation: {
+      id: rows[0].id,
+      organizationId: rows[0].organization_id,
+      agentId: rows[0].agent_id,
+      userId: rows[0].user_id,
+      title: rows[0].title,
+      status: rows[0].status,
+      createdAt: rows[0].created_at,
+      updatedAt: rows[0].updated_at,
+    },
+  });
+});
+app.delete("/api/conversations/:id", requireAuth, async (c) => {
+  const u = c.get("user");
+  const rows = await sql<
+    any[]
+  >`DELETE FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} RETURNING id`;
+  if (!rows[0]) return c.json({ error: "Conversation not found" }, 404);
+  return c.json({ ok: true });
+});
 app.post("/api/chat", requireAuth, requireOrg, async (c) => {
   const b = parse(
     z.object({ agentId: z.string(), content: z.string().min(1), retry: z.boolean().optional() }),
@@ -828,11 +945,70 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
     conversation: result.conversation,
     message: result.message,
     toolEvents: result.toolEvents,
+    codingRunId: result.codingRunId ?? null,
   });
 });
 app.post("/api/chat/stop", requireAuth, requireOrg, async (c) => {
   const b: any = await c.req.json().catch(() => ({}));
   stopRun(b.agentId, c.get("user").id);
+  return c.json({ ok: true });
+});
+
+app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c) => {
+  const conv = await sql<
+    any[]
+  >`SELECT id FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${c.get("user").id} LIMIT 1`;
+  if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
+  const rows = await sql<any[]>`
+    SELECT id, conversation_id, agent_id, status, rounds, workspace_id, events, error, created_at, updated_at, completed_at, assistant_message_id
+    FROM coding_runs
+    WHERE conversation_id=${c.req.param("id")!}
+      AND organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+    ORDER BY created_at`;
+  return c.json({
+    runs: rows.map((r) => ({
+      id: r.id,
+      conversationId: r.conversation_id,
+      agentId: r.agent_id,
+      status: r.status,
+      rounds: r.rounds,
+      workspaceId: r.workspace_id,
+      events: r.events ?? [],
+      error: r.error,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      completedAt: r.completed_at,
+      assistantMessageId: r.assistant_message_id ?? null,
+    })),
+  });
+});
+
+app.get("/api/coding-runs/:id/events", requireAuth, requireOrg, async (c) => {
+  const rows = await sql<any[]>`
+    SELECT id, status, rounds, workspace_id, events, error, created_at, updated_at, completed_at
+    FROM coding_runs
+    WHERE id=${c.req.param("id")!}
+      AND organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+    LIMIT 1`;
+  if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
+  return c.json(rows[0]);
+});
+
+app.post("/api/coding-runs/:id/stop", requireAuth, requireOrg, async (c) => {
+  const rows = await sql<any[]>`
+    SELECT agent_id, user_id, status
+    FROM coding_runs
+    WHERE id=${c.req.param("id")!}
+      AND organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+    LIMIT 1`;
+  if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
+  if (rows[0].status === "running") {
+    stopRun(rows[0].agent_id, rows[0].user_id);
+    await sql`UPDATE coding_runs SET status='cancelled', updated_at=now(), completed_at=now() WHERE id=${c.req.param("id")!}`;
+  }
   return c.json({ ok: true });
 });
 
@@ -983,7 +1159,7 @@ app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) =
   }
   if (b.decision === "rejected") {
     await sql`UPDATE shell_approvals SET status='rejected', decided_at=now() WHERE id=${approval.id}`;
-    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Perintah ditolak dan tidak dijalankan: \`${approval.command}\``}, 'dashboard')`;
+    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${normalizeMarkdownAnswer(`Perintah ditolak dan tidak dijalankan: \`${approval.command}\``)}, 'dashboard')`;
     const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
     return c.json({ approval: mapShellApproval(after[0]) });
   }
@@ -1014,7 +1190,14 @@ app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) =
     const output = result.stdout ?? JSON.stringify(result);
     const failed = !result.ok;
     await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? (result.error?.message ?? output) : null}, executed_at=now() WHERE id=${approval.id}`;
-    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Coding tool \`${approval.tool_name}\` ${failed ? "gagal" : "selesai"}:\n\n${output}`}, 'dashboard')`;
+    const readable =
+      typeof result.stdout === "string" && result.stdout.trim()
+        ? result.stdout.trim()
+        : failed
+          ? (result.error?.message ?? "Operasi gagal dijalankan.")
+          : "Operasi selesai dijalankan. Detailnya ada di kartu persetujuan di atas.";
+    const summary = failed ? `Operasi coding gagal: ${readable}` : readable;
+    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${normalizeMarkdownAnswer(summary)}, 'dashboard')`;
     await sql`UPDATE conversations SET updated_at=now() WHERE id=${approval.conversation_id}`;
     const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
     return c.json({ approval: mapShellApproval(after[0]) });
@@ -1022,7 +1205,7 @@ app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) =
   const output = await runShellCommand(approval.command);
   const failed = output.startsWith("Perintah gagal dijalankan:");
   await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? output : null}, executed_at=now() WHERE id=${approval.id}`;
-  await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${`Hasil perintah \`${approval.command}\`:\n\n${output}`}, 'dashboard')`;
+  await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${normalizeMarkdownAnswer(`Hasil perintah \`${approval.command}\`:\n\n${output}`)}, 'dashboard')`;
   await sql`UPDATE conversations SET updated_at=now() WHERE id=${approval.conversation_id}`;
   const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
   return c.json({ approval: mapShellApproval(after[0]) });
@@ -1043,7 +1226,9 @@ app.get("/api/agents/:id/channels", requireAuth, requireOrg, async (c) => {
       agentId: r.agent_id,
       type: r.type,
       isHome: r.is_home,
-      status: "connected",
+      status: r.config?.status ?? "connected",
+      botUsername: r.config?.botUsername ?? null,
+      error: r.config?.error ?? null,
       createdAt: r.created_at,
     })),
   });
@@ -1056,20 +1241,55 @@ app.post("/api/agents/:id/channels/telegram", requireAuth, requireOrg, async (c)
   if (!b) return bad(c);
   const me = await telegramApi(b.botToken, "getMe", {});
   const hash = botTokenHash(b.botToken);
-  const dup = await sql`SELECT id FROM channels WHERE bot_token_hash=${hash}`;
+  const dup = await sql`SELECT id FROM channels WHERE bot_token_hash=${hash} AND agent_id <> ${agent.id}`;
   if (dup.length)
     return c.json({ error: "Bot token already used by another channel (1 bot per agent)" }, 409);
   const webhookUrl = `${config.publicUrl}/webhooks/telegram`;
+  if (!config.publicUrl.startsWith("https://"))
+    return c.json({ error: "PUBLIC_URL harus menggunakan HTTPS agar webhook Telegram dapat bekerja" }, 400);
+  const webhookSecret = randomToken(32);
   const ch = await sql<
     any[]
-  >`INSERT INTO channels (organization_id, agent_id, type, credentials_encrypted, bot_token_hash, config) VALUES (${c.get("orgId")}, ${agent.id}, 'telegram', ${encryptSecret(b.botToken)}, ${hash}, ${sql.json({ botUsername: me.username, webhookUrl })}) ON CONFLICT (agent_id, type) DO UPDATE SET credentials_encrypted=EXCLUDED.credentials_encrypted, bot_token_hash=EXCLUDED.bot_token_hash, config=EXCLUDED.config RETURNING *`;
-  // Webhook carries channel id in secret path segment via query for multi-bot routing
-  await telegramApi(b.botToken, "setWebhook", { url: `${webhookUrl}/${ch[0].id}` }).catch((e) =>
-    console.error("setWebhook failed (set PUBLIC_URL to reachable URL)", e),
-  );
+  >`INSERT INTO channels (organization_id, agent_id, type, credentials_encrypted, bot_token_hash, config) VALUES (${c.get("orgId")}, ${agent.id}, 'telegram', ${encryptSecret(b.botToken)}, ${hash}, ${sql.json({ botUsername: me.username, webhookUrl, status: "connecting", error: null, webhookSecret })}) ON CONFLICT (agent_id, type) DO UPDATE SET credentials_encrypted=EXCLUDED.credentials_encrypted, bot_token_hash=EXCLUDED.bot_token_hash, config=EXCLUDED.config RETURNING *`;
+  try {
+    await telegramApi(b.botToken, "setWebhook", {
+      url: `${webhookUrl}/${ch[0].id}`,
+      secret_token: webhookSecret,
+      allowed_updates: ["message", "edited_message"],
+    });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "Telegram webhook gagal dibuat";
+    await sql`UPDATE channels SET config=${sql.json({ botUsername: me.username, webhookUrl, status: "error", error: message, webhookSecret })} WHERE id=${ch[0].id}`;
+    return c.json({ error: message, code: "telegram_webhook_failed" }, 502);
+  }
+  await sql`UPDATE channels SET config=${sql.json({ botUsername: me.username, webhookUrl, status: "connected", error: null, webhookSecret })} WHERE id=${ch[0].id}`;
   return c.json({
-    channel: { id: ch[0].id, type: "telegram", botUsername: me.username, isHome: ch[0].is_home },
+    channel: {
+      id: ch[0].id,
+      type: "telegram",
+      botUsername: me.username,
+      isHome: ch[0].is_home,
+      status: "connected",
+    },
   });
+});
+app.delete("/api/channels/:id", requireAuth, async (c) => {
+  const rows = await sql<
+    any[]
+  >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
+  const channel = rows[0];
+  if (!channel) return c.json({ error: "Channel not found" }, 404);
+  if (channel.credentials_encrypted) {
+    const token = decryptSecret(channel.credentials_encrypted);
+    try {
+      await telegramApi(token, "deleteWebhook", { drop_pending_updates: false });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Telegram webhook gagal dihapus";
+      return c.json({ error: message, code: "telegram_webhook_delete_failed" }, 502);
+    }
+  }
+  await sql`DELETE FROM channels WHERE id=${channel.id}`;
+  return c.json({ ok: true });
 });
 app.get("/api/channels/:id/users", requireAuth, async (c) => {
   const ch = await sql<
@@ -1095,7 +1315,7 @@ app.get("/api/channels/:id/users", requireAuth, async (c) => {
 // Link own Telegram ID to account, then owner approves (creates pending pairing for owner to approve)
 app.post("/api/channels/:id/link", requireAuth, async (c) => {
   const b = parse(
-    z.object({ externalUserId: z.string().min(1) }),
+    z.object({ externalUserId: z.string().regex(/^\d{1,20}$/, "Telegram ID harus berupa angka") }),
     await c.req.json().catch(() => null),
   );
   if (!b) return bad(c);
@@ -1107,9 +1327,24 @@ app.post("/api/channels/:id/link", requireAuth, async (c) => {
     0;
   const role = isOwnerAgent ? "owner" : "member";
   const status = isOwnerAgent ? "allowed" : "pending";
+  const expiresAt = isOwnerAgent ? null : new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const externalOwner = await sql<any[]>`
+    SELECT user_id FROM channel_users
+    WHERE channel_id=${ch[0].id} AND external_user_id=${b.externalUserId} AND user_id<>${u.id}
+    LIMIT 1`;
+  if (externalOwner[0])
+    return c.json({ error: "Telegram ID tersebut sudah ditautkan ke akun lain" }, 409);
   const r = await sql<
     any[]
-  >`INSERT INTO channel_users (channel_id, user_id, external_user_id, role, status, method) VALUES (${ch[0].id}, ${u.id}, ${b.externalUserId}, ${role}, ${status}, 'pairing') ON CONFLICT (channel_id, external_user_id) DO UPDATE SET user_id=EXCLUDED.user_id RETURNING *`;
+  >`INSERT INTO channel_users (channel_id, user_id, external_user_id, role, status, method, expires_at)
+    VALUES (${ch[0].id}, ${u.id}, ${b.externalUserId}, ${role}, ${status}, 'pairing', ${expiresAt})
+    ON CONFLICT (channel_id, user_id) DO UPDATE
+      SET external_user_id=EXCLUDED.external_user_id,
+          role=EXCLUDED.role,
+          status=EXCLUDED.status,
+          method=EXCLUDED.method,
+          expires_at=EXCLUDED.expires_at
+    RETURNING *`;
   return c.json({ channelUser: r[0], needsApproval: !isOwnerAgent });
 });
 app.post("/api/channels/:id/users/:cuId/approve", requireAuth, async (c) => {
@@ -1117,7 +1352,7 @@ app.post("/api/channels/:id/users/:cuId/approve", requireAuth, async (c) => {
     any[]
   >`SELECT ch.* FROM channels ch JOIN agents a ON a.id=ch.agent_id WHERE ch.id=${c.req.param("id")!} AND a.owner_user_id=${c.get("user").id} LIMIT 1`;
   if (!ch[0]) return c.json({ error: "Channel not found" }, 404);
-  await sql`UPDATE channel_users SET status='allowed' WHERE id=${c.req.param("cuId")!} AND channel_id=${ch[0].id}`;
+  await sql`UPDATE channel_users SET status='allowed', expires_at=NULL WHERE id=${c.req.param("cuId")!} AND channel_id=${ch[0].id} AND status='pending' AND (expires_at IS NULL OR expires_at>now())`;
   return c.json({ ok: true });
 });
 app.post("/api/channels/:id/users/:cuId/revoke", requireAuth, async (c) => {
@@ -1141,6 +1376,10 @@ app.post("/api/channels/:id/home", requireAuth, async (c) => {
 app.post("/webhooks/telegram/:channelId", async (c) => {
   const ch = await sql<any[]>`SELECT * FROM channels WHERE id=${c.req.param("channelId")!} LIMIT 1`;
   if (!ch[0]) return c.json({ ok: true });
+  const expectedSecret = ch[0].config?.webhookSecret;
+  const receivedSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token") ?? "";
+  if (!verifyTelegramWebhookSecret(expectedSecret, receivedSecret))
+    return c.json({ error: "Invalid Telegram webhook secret" }, 401);
   const update = await c.req.json().catch(() => null);
   if (update)
     handleTelegramUpdate(ch[0], update).catch((e) => console.error("telegram update failed", e));

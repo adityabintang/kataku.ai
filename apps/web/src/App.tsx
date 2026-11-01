@@ -15,13 +15,15 @@ import {
   LogOut,
   MessageCircle,
   Paperclip,
+  Pencil,
+  Pin,
   Plus,
   RotateCcw,
   ScrollText,
   Search,
   Settings2,
   Share2,
-  Terminal,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -33,6 +35,8 @@ import Brand from "./Brand";
 import Docs from "./Docs";
 import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
+import ChatActivity, { type CodingRun } from "./ChatActivity";
+import { groupTranscript } from "./chatTranscript";
 
 type Any = any;
 type View = "landing" | "auth" | "docs";
@@ -291,29 +295,6 @@ function Auth({
   );
 }
 
-const TOOL_LABELS: Record<string, string> = {
-  remember: "memory disimpan",
-  schedule_task: "tugas terjadwal dibuat",
-  web_search: "pencarian web selesai",
-  computer_use: "halaman web dibuka",
-  programmatic_tool_calling: "pemanggilan program belum tersedia",
-  run_shell_command: "perintah shell menunggu persetujuan",
-  workspace_create: "workspace coding dibuat",
-  workspace_open: "workspace coding dibuka",
-  file_list: "daftar file dibaca",
-  file_read: "file dibaca",
-  file_search: "file dicari",
-  apply_patch: "perubahan kode",
-  command_run: "command coding",
-  git_status: "status git",
-  git_diff: "diff git",
-  workspace_stop: "workspace dihentikan",
-  workspace_destroy: "workspace dihapus",
-};
-function toolLabel(name: string) {
-  return TOOL_LABELS[name] ?? name;
-}
-
 const answerComponents: Components = {
   h1: ({ children }) => <h3 className="answer-h">{children}</h3>,
   h2: ({ children }) => <h3 className="answer-h">{children}</h3>,
@@ -398,9 +379,11 @@ function parseUserMessage(content: string, skillNames: string[]) {
     return "";
   });
   let skill: string | null = null;
-  const m = rest.match(/^\/([\w-]+)\s*/);
-  if (m && skillNames.includes(m[1].toLowerCase())) {
-    skill = m[1];
+  const explicit = rest.match(/^\/skill\s+([\w-]+)\s*/i);
+  const direct = rest.match(/^\/([\w-]+)\s*/);
+  const m = explicit ?? (direct && skillNames.includes(direct[1].toLowerCase()) ? direct : null);
+  if (m && (explicit || skillNames.includes(m[1].toLowerCase()))) {
+    skill = m[1].toLowerCase();
     rest = rest.slice(m[0].length);
   }
   const grouped: string[] = [];
@@ -683,7 +666,7 @@ function Dashboard({
   const [memory, setMemory] = useState<Any[]>([]);
   const [skills, setSkills] = useState<Any[]>([]);
   const [tasks, setTasks] = useState<Any[]>([]);
-  const [events, setEvents] = useState<Any[]>([]);
+  const [codingRuns, setCodingRuns] = useState<CodingRun[]>([]);
   const [shellApprovals, setShellApprovals] = useState<Any[]>([]);
   const [shellNotice, setShellNotice] = useState("");
   const [decidingId, setDecidingId] = useState<string | null>(null);
@@ -700,6 +683,11 @@ function Dashboard({
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [editingConvId, setEditingConvId] = useState<string | null>(null);
+  const [editingConvTitle, setEditingConvTitle] = useState("");
+  const [savingConvId, setSavingConvId] = useState<string | null>(null);
+  const [deletingConv, setDeletingConv] = useState<Any | null>(null);
+  const [deletingConvBusy, setDeletingConvBusy] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -747,6 +735,7 @@ function Dashboard({
   const loadAgentData = useCallback(async () => {
     if (!agent) return;
     setLoadingData(true);
+    try {
     const [c, ch, m, s, t] = await Promise.all([
       api(`/api/agents/${agent.id}/conversations`),
       api(`/api/agents/${agent.id}/channels`),
@@ -768,9 +757,14 @@ function Dashboard({
         approvals: [],
       }));
       setShellApprovals(sa.approvals ?? []);
+      const runs = await api(`/api/conversations/${active.id}/coding-runs`).catch(() => ({
+        runs: [],
+      }));
+      setCodingRuns(runs.runs ?? []);
     } else {
       setMsgs([]);
       setShellApprovals([]);
+      setCodingRuns([]);
     }
     if (ch.channels[0]) {
       const cu = await api(`/api/channels/${ch.channels[0].id}/users`).catch(() => ({
@@ -778,7 +772,9 @@ function Dashboard({
       }));
       setChannelUsers(cu.channelUsers);
     }
-    setLoadingData(false);
+    } finally {
+      setLoadingData(false);
+    }
   }, [agent]);
   useEffect(() => {
     setAttachments([]);
@@ -822,7 +818,8 @@ function Dashboard({
         .flatMap((a) => a.parts)
         .map((p) => `\n\n[lampiran: ${p.name}]\n${FENCE}\n${p.text}\n${FENCE}`)
         .join("");
-      const skillPrefix = pickedSkill && body && !body.startsWith("/") ? `/${pickedSkill} ` : "";
+      const skillPrefix =
+        pickedSkill && body && !body.startsWith("/") ? `/skill ${pickedSkill} ` : "";
       content = body ? `${skillPrefix}${body}${blocks}` : "";
     } else content = text ?? "";
     if (!content.trim() || sending) return;
@@ -837,16 +834,79 @@ function Dashboard({
       { id: crypto.randomUUID(), role: "user", content, createdAt: new Date().toISOString() },
     ]);
     try {
-      const d = await api("/api/chat", {
+      await api("/api/chat", {
         method: "POST",
         body: JSON.stringify({ agentId: agent.id, content, retry }),
       });
-      setEvents(d.toolEvents ?? []);
       await loadAgentData();
     } catch (e: any) {
       setErr(e.message);
     } finally {
       setSending(false);
+    }
+  }
+
+  async function openConversation(conversation: Any) {
+    const d = await api(`/api/conversations/${conversation.id}/messages`);
+    setMsgs(d.messages);
+    setActiveConvId(conversation.id);
+    const sa = await api(`/api/conversations/${conversation.id}/shell-approvals`).catch(() => ({
+      approvals: [],
+    }));
+    setShellApprovals(sa.approvals ?? []);
+    const runs = await api(`/api/conversations/${conversation.id}/coding-runs`).catch(() => ({
+      runs: [],
+    }));
+    setCodingRuns(runs.runs ?? []);
+    setMobileTab("chat");
+  }
+
+  async function renameConversation(conversation: Any) {
+    const title = editingConvTitle.trim();
+    if (!title || savingConvId) return;
+    setSavingConvId(conversation.id);
+    try {
+      const d = await api(`/api/conversations/${conversation.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      });
+      setConvs((current) =>
+        current.map((item) => (item.id === conversation.id ? d.conversation : item)),
+      );
+      setEditingConvId(null);
+      setEditingConvTitle("");
+      setShellNotice("Nama percakapan diperbarui.");
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingConvId(null);
+    }
+  }
+
+  async function deleteConversation() {
+    if (!deletingConv || deletingConvBusy) return;
+    setDeletingConvBusy(true);
+    try {
+      await api(`/api/conversations/${deletingConv.id}`, { method: "DELETE" });
+      const remaining = convs.filter((item) => item.id !== deletingConv.id);
+      const wasActive = activeConvId === deletingConv.id;
+      setConvs(remaining);
+      setDeletingConv(null);
+      setShellNotice("Percakapan dihapus.");
+      if (wasActive) {
+        const next = remaining[0];
+        if (next) await openConversation(next);
+        else {
+          setActiveConvId(null);
+          setMsgs([]);
+          setShellApprovals([]);
+          setCodingRuns([]);
+        }
+      }
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setDeletingConvBusy(false);
     }
   }
 
@@ -871,6 +931,15 @@ function Dashboard({
       setDecidingId(null);
     }
   }
+
+  useEffect(() => {
+    if (!deletingConv) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deletingConvBusy) setDeletingConv(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [deletingConv, deletingConvBusy]);
 
   function openSettings(section?: string) {
     triggerRef.current = document.activeElement as HTMLElement | null;
@@ -1114,7 +1183,23 @@ function Dashboard({
   useEffect(() => {
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [msgs.length, sending, shellApprovals.length]);
+  }, [msgs.length, sending, shellApprovals.length, codingRuns]);
+
+  const transcript = groupTranscript(msgs, codingRuns, shellApprovals);
+  const hasRunningRun = codingRuns.some((run) => run.status === "running");
+
+  useEffect(() => {
+    if (!activeConvId || (!sending && !hasRunningRun)) return;
+    const timer = setInterval(() => {
+      api(`/api/conversations/${activeConvId}/coding-runs`)
+        .then((d) => setCodingRuns(d.runs ?? []))
+        .catch(() => {});
+      api(`/api/conversations/${activeConvId}/shell-approvals`)
+        .then((d) => setShellApprovals(d.approvals ?? []))
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeConvId, sending, hasRunningRun]);
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -1150,7 +1235,8 @@ function Dashboard({
     },
   };
 
-  const skillNames = skills.map((s: Any) => String(s.name).toLowerCase());
+  const activeSkills = skills.filter((skill: Any) => skill.enabled !== false);
+  const skillNames = activeSkills.map((s: Any) => String(s.name).toLowerCase());
   const busyReading = attachments.some((a) => a.status === "membaca");
   const readyCount = attachments.filter((a) => a.status === "siap").length;
   const canSend =
@@ -1165,8 +1251,10 @@ function Dashboard({
       ) % 5
     : 0;
   const currentOrg = orgs.find((o) => o.id === orgId);
-  const visibleSkills = skills.filter((skill: Any) =>
-    `${skill.name} ${skill.instructions}`.toLowerCase().includes(skillQuery.toLowerCase()),
+  const visibleSkills = activeSkills.filter((skill: Any) =>
+    `${skill.name} ${skill.description ?? ""} ${skill.instructions}`
+      .toLowerCase()
+      .includes(skillQuery.toLowerCase()),
   );
   const initials = (name: string) =>
     name
@@ -1453,35 +1541,104 @@ function Dashboard({
             </p>
           ) : (
             <ul className="conv-list">
-              {filteredConvs.slice(0, convQuery ? 50 : 10).map((c: Any) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    className="conv-item"
-                    aria-current={c.id === activeConvId ? "true" : undefined}
-                    onClick={async () => {
-                      try {
-                        const d = await api(`/api/conversations/${c.id}/messages`);
-                        setMsgs(d.messages);
-                        setActiveConvId(c.id);
-                        const sa = await api(`/api/conversations/${c.id}/shell-approvals`).catch(
-                          () => ({ approvals: [] }),
-                        );
-                        setShellApprovals(sa.approvals ?? []);
-                        setMobileTab("chat");
-                      } catch (e: any) {
-                        setErr(e.message);
-                      }
-                    }}
-                  >
-                    <span className={`conv-avatar tone-${agentIndex}`} aria-hidden="true">
-                      {agent ? initials(agent.name) : "K"}
-                    </span>
-                    <span className="conv-title">{c.title ?? "Percakapan"}</span>
-                    {c.status !== "active" && <span className="visually-hidden">(diarsipkan)</span>}
-                  </button>
-                </li>
-              ))}
+              {filteredConvs.slice(0, convQuery ? 50 : 10).map((c: Any) => {
+                const title = c.title ?? "Percakapan";
+                const isEditing = editingConvId === c.id;
+                return (
+                  <li key={c.id} className="conv-row">
+                    {isEditing ? (
+                      <form
+                        className="conv-rename"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void renameConversation(c);
+                        }}
+                      >
+                        <label className="visually-hidden" htmlFor={`rename-${c.id}`}>
+                          Nama percakapan
+                        </label>
+                        <input
+                          id={`rename-${c.id}`}
+                          value={editingConvTitle}
+                          autoFocus
+                          maxLength={120}
+                          onChange={(e) => setEditingConvTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setEditingConvId(null);
+                              setEditingConvTitle("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          className="icon-button conv-action"
+                          aria-label={`Simpan nama percakapan ${title}`}
+                          disabled={!editingConvTitle.trim() || savingConvId === c.id}
+                        >
+                          <Check size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button conv-action"
+                          aria-label="Batalkan ganti nama percakapan"
+                          disabled={savingConvId === c.id}
+                          onClick={() => {
+                            setEditingConvId(null);
+                            setEditingConvTitle("");
+                          }}
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="conv-item"
+                          aria-current={c.id === activeConvId ? "true" : undefined}
+                          onClick={async () => {
+                            try {
+                              await openConversation(c);
+                            } catch (e: any) {
+                              setErr(e.message);
+                            }
+                          }}
+                        >
+                          <span className={`conv-avatar tone-${agentIndex}`} aria-hidden="true">
+                            {agent ? initials(agent.name) : "K"}
+                          </span>
+                          <span className="conv-title">{title}</span>
+                          {c.status !== "active" && (
+                            <span className="visually-hidden">(diarsipkan)</span>
+                          )}
+                        </button>
+                        <span className="conv-actions">
+                          <button
+                            type="button"
+                            className="icon-button conv-action"
+                            aria-label={`Ganti nama percakapan ${title}`}
+                            onClick={() => {
+                              setEditingConvId(c.id);
+                              setEditingConvTitle(title);
+                            }}
+                          >
+                            <Pencil size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button conv-action conv-action-danger"
+                            aria-label={`Hapus percakapan ${title}`}
+                            onClick={() => setDeletingConv(c)}
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                          </button>
+                        </span>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -1633,200 +1790,240 @@ function Dashboard({
               )}
             </div>
           )}
-          {msgs.map((m, idx) =>
-            m.role === "user" ? (
-              <div key={m.id} className="msg-row user">
-                {(() => {
-                  const p = parseUserMessage(m.content, skillNames);
-                  return (
-                    <div className="msg user">
-                      {(p.skill || p.attachments.length > 0) && (
-                        <ul className="msg-attached" aria-label="Skill dan lampiran pesan ini">
-                          {p.skill && (
-                            <li>
-                              <ScrollText size={13} aria-hidden="true" />
-                              Skill {p.skill}
-                            </li>
-                          )}
-                          {p.attachments.map((n, i) => (
-                            <li key={`${n}-${i}`}>
-                              {n.startsWith("github:") ? (
-                                <GithubMark size={13} />
-                              ) : (
-                                <FileText size={13} aria-hidden="true" />
+          <span className="visually-hidden" role="status">
+            {shellNotice}
+          </span>
+          {transcript.turns.map((turn) => (
+            <div key={turn.key} className="chat-turn">
+              {turn.messages.map((m, messageIndex) =>
+                m.role === "user" ? (
+                  <div key={m.id} className="msg-row user">
+                    {(() => {
+                      const p = parseUserMessage(m.content, skillNames);
+                      return (
+                        <div className="msg user">
+                          {(p.skill || p.attachments.length > 0) && (
+                            <ul className="msg-attached" aria-label="Skill dan lampiran pesan ini">
+                              {p.skill && (
+                                <li>
+                                  <ScrollText size={13} aria-hidden="true" />
+                                  Skill {p.skill}
+                                </li>
                               )}
-                              {n.startsWith("github:") ? n.slice(7) : n}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {p.text && <span>{p.text}</span>}
-                    </div>
-                  );
-                })()}
-              </div>
-            ) : (
-              <div key={m.id} className="msg-row assistant">
-                <span
-                  className={`msg-avatar tone-${
-                    agent
-                      ? Math.max(
-                          0,
-                          agents.findIndex((a) => a.id === agent.id),
-                        ) % 5
-                      : 0
-                  }`}
-                  aria-hidden="true"
-                >
-                  {agent ? initials(agent.name) : "K"}
-                </span>
-                <div className="msg-col">
-                  <div className="msg-head">
-                    <strong>{agent ? agent.name : "Agent"}</strong>
-                    {agent && (
-                      <span className="model-tag">
-                        {agent.modelConfig.model
-                          ? `${agent.modelConfig.providerName || "Custom"} · model kamu (BYOK)`
-                          : "model belum diisi"}
-                      </span>
-                    )}
+                              {p.attachments.map((n, i) => (
+                                <li key={`${n}-${i}`}>
+                                  {n.startsWith("github:") ? (
+                                    <GithubMark size={13} />
+                                  ) : (
+                                    <FileText size={13} aria-hidden="true" />
+                                  )}
+                                  {n.startsWith("github:") ? n.slice(7) : n}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {p.text && <span>{p.text}</span>}
+                        </div>
+                      );
+                    })()}
                   </div>
-                  {events.length > 0 && idx === msgs.length - 1 && (
-                    <ul className="msg-chips" aria-label="Tool yang dijalankan">
-                      {events
-                        .filter((e) => e.status !== "running")
-                        .map((e, i) => (
-                          <li key={i} className="chip tool-chip">
-                            <span className="tool-dot" aria-hidden="true" />
-                            <Terminal size={11} aria-hidden="true" />
-                            <span>
-                              {toolLabel(e.name)} ·{" "}
-                              {e.status === "approval_required" ? "menunggu persetujuan" : e.status}
-                            </span>
-                          </li>
-                        ))}
-                    </ul>
-                  )}
-                  <div className={`msg ${m.role}`}>
-                    <AnswerMarkdown text={m.content} />
-                  </div>
-                  <div className="msg-actions">
-                    <span className="msg-actions-left">
-                      <button
-                        type="button"
-                        className="msg-action"
-                        aria-label={`Salin jawaban ${agent ? agent.name : "agent"}`}
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(m.content);
-                            setCopiedId(m.id);
-                            setTimeout(() => setCopiedId((c) => (c === m.id ? null : c)), 2000);
-                          } catch {
-                            setErr("Gagal menyalin jawaban. Salin teksnya secara manual.");
-                          }
-                        }}
-                      >
-                        {copiedId === m.id ? (
-                          <Check size={13} aria-hidden="true" />
-                        ) : (
-                          <Copy size={13} aria-hidden="true" />
-                        )}
-                      </button>
-                      {idx === msgs.length - 1 && (
-                        <button
-                          type="button"
-                          className="msg-action"
-                          disabled={sending}
-                          onClick={() => send(undefined, true)}
-                          aria-label="Coba lagi jawaban"
-                          title="Coba lagi jawaban"
-                        >
-                          <RotateCcw size={13} aria-hidden="true" />
-                        </button>
-                      )}
+                ) : (
+                  <div key={m.id} className="msg-row assistant">
+                    <span
+                      className={`msg-avatar tone-${
+                        agent
+                          ? Math.max(
+                              0,
+                              agents.findIndex((a) => a.id === agent.id),
+                            ) % 5
+                          : 0
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {agent ? initials(agent.name) : "K"}
                     </span>
-                    <span className="msg-token">token dari kunci API kamu</span>
+                    <div className="msg-col">
+                      <div className="msg-head">
+                        <strong>{agent ? agent.name : "Agent"}</strong>
+                        {agent && (
+                          <span className="model-tag">
+                            {agent.modelConfig.model
+                              ? `${agent.modelConfig.providerName || "Custom"} · model kamu (BYOK)`
+                              : "model belum diisi"}
+                          </span>
+                        )}
+                      </div>
+                      {messageIndex === turn.messages.length - 1 && (
+                        <>
+                          {turn.runs.map((run) => (
+                            <ChatActivity key={run.id} run={run} />
+                          ))}
+                          {turn.approvals.length > 0 && (
+                            <div className="shell-approvals">
+                              {turn.approvals.map((a) => (
+                                <section
+                                  key={a.id}
+                                  className="shell-card"
+                                  aria-label={
+                                    a.kind === "coding"
+                                      ? "Persetujuan coding agent"
+                                      : "Persetujuan perintah shell"
+                                  }
+                                >
+                                  <div className="shell-card-head">
+                                    <strong>
+                                      {a.kind === "coding" && a.status === "pending"
+                                        ? "Operasi coding menunggu persetujuan"
+                                        : a.kind === "coding" && a.status === "executed"
+                                          ? "Operasi coding selesai dijalankan"
+                                          : a.kind === "coding" && a.status === "rejected"
+                                            ? "Operasi coding ditolak"
+                                            : a.status === "pending"
+                                              ? "Perintah shell menunggu persetujuan"
+                                              : a.status === "executed"
+                                                ? "Perintah shell selesai dijalankan"
+                                                : a.status === "rejected"
+                                                  ? "Perintah shell ditolak"
+                                                  : a.status === "expired"
+                                                    ? "Persetujuan perintah shell kedaluwarsa"
+                                                    : a.status === "approved"
+                                                      ? "Perintah shell disetujui"
+                                                      : "Perintah shell gagal dijalankan"}
+                                    </strong>
+                                    <span className="shell-status">{a.status}</span>
+                                  </div>
+                                  <code className="shell-command">{a.command || a.toolName || "Operasi coding"}</code>
+                                  <p className="shell-meta">
+                                    Folder kerja: {a.cwd}
+                                    {a.status === "pending" &&
+                                      ` · berlaku sampai ${new Date(a.expiresAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}
+                                  </p>
+                                  {a.result && <pre className="shell-result">{a.result}</pre>}
+                                  {a.error && (
+                                    <p className="error" role="alert">
+                                      {a.error}
+                                    </p>
+                                  )}
+                                  {a.status === "pending" && (
+                                    <div className="shell-actions">
+                                      <button
+                                        type="button"
+                                        disabled={decidingId === a.id}
+                                        onClick={() => decideShellApproval(a, "approved")}
+                                      >
+                                        Setujui dan jalankan
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ghost"
+                                        disabled={decidingId === a.id}
+                                        onClick={() => decideShellApproval(a, "rejected")}
+                                      >
+                                        Tolak
+                                      </button>
+                                    </div>
+                                  )}
+                                </section>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <div className={`msg ${m.role}`}>
+                        <AnswerMarkdown text={m.content} />
+                      </div>
+                      <div className="msg-actions">
+                        <span className="msg-actions-left">
+                          <button
+                            type="button"
+                            className="msg-action"
+                            aria-label={`Salin jawaban ${agent ? agent.name : "agent"}`}
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(m.content);
+                                setCopiedId(m.id);
+                                setTimeout(() => setCopiedId((c) => (c === m.id ? null : c)), 2000);
+                              } catch {
+                                setErr("Gagal menyalin jawaban. Salin teksnya secara manual.");
+                              }
+                            }}
+                          >
+                            {copiedId === m.id ? (
+                              <Check size={13} aria-hidden="true" />
+                            ) : (
+                              <Copy size={13} aria-hidden="true" />
+                            )}
+                          </button>
+                          {m.id === msgs[msgs.length - 1]?.id && (
+                            <button
+                              type="button"
+                              className="msg-action"
+                              disabled={sending}
+                              onClick={() => send(undefined, true)}
+                              aria-label="Coba lagi jawaban"
+                              title="Coba lagi jawaban"
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                            </button>
+                          )}
+                        </span>
+                        <span className="msg-token">token dari kunci API kamu</span>
+                      </div>
+                      <span className="visually-hidden" role="status">
+                        {copiedId === m.id ? "Jawaban tersalin." : ""}
+                      </span>
+                    </div>
                   </div>
-                  <span className="visually-hidden" role="status">
-                    {copiedId === m.id ? "Jawaban tersalin." : ""}
-                  </span>
-                </div>
-              </div>
-            ),
-          )}
-          {shellApprovals.length > 0 && (
-            <div className="shell-approvals">
-              <span className="visually-hidden" role="status">
-                {shellNotice}
-              </span>
-              {shellApprovals.map((a) => (
-                <section
-                  key={a.id}
-                  className="shell-card"
-                  aria-label={
-                    a.kind === "coding" ? "Persetujuan coding agent" : "Persetujuan perintah shell"
-                  }
-                >
-                  <div className="shell-card-head">
-                    <strong>
-                      {a.kind === "coding" && a.status === "pending"
-                        ? "Operasi coding menunggu persetujuan"
-                        : a.kind === "coding" && a.status === "executed"
-                          ? "Operasi coding selesai dijalankan"
-                          : a.kind === "coding" && a.status === "rejected"
-                            ? "Operasi coding ditolak"
-                            : a.status === "pending"
-                              ? "Perintah shell menunggu persetujuan"
-                              : a.status === "executed"
-                                ? "Perintah shell selesai dijalankan"
-                                : a.status === "rejected"
-                                  ? "Perintah shell ditolak"
-                                  : a.status === "expired"
-                                    ? "Persetujuan perintah shell kedaluwarsa"
-                                    : a.status === "approved"
-                                      ? "Perintah shell disetujui"
-                                      : "Perintah shell gagal dijalankan"}
-                    </strong>
-                    <span className="shell-status">{a.status}</span>
-                  </div>
-                  <code className="shell-command">
-                    {a.kind === "coding" ? `${a.toolName}: ${a.command}` : a.command}
-                  </code>
-                  <p className="shell-meta">
-                    Folder kerja: {a.cwd}
-                    {a.status === "pending" &&
-                      ` · berlaku sampai ${new Date(a.expiresAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}
-                  </p>
-                  {a.result && <pre className="shell-result">{a.result}</pre>}
-                  {a.error && (
-                    <p className="error" role="alert">
-                      {a.error}
-                    </p>
-                  )}
-                  {a.status === "pending" && (
-                    <div className="shell-actions">
-                      <button
-                        type="button"
-                        disabled={decidingId === a.id}
-                        onClick={() => decideShellApproval(a, "approved")}
-                      >
-                        Setujui dan jalankan
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost"
-                        disabled={decidingId === a.id}
-                        onClick={() => decideShellApproval(a, "rejected")}
-                      >
-                        Tolak
-                      </button>
+                ),
+              )}
+              {turn.messages.every((m) => m.role === "user") && (
+                <div className="turn-activity">
+                  {turn.runs.map((run) => (
+                    <ChatActivity key={run.id} run={run} />
+                  ))}
+                  {turn.approvals.length > 0 && (
+                    <div className="shell-approvals">
+                      {turn.approvals.map((a) => (
+                        <section
+                          key={a.id}
+                          className="shell-card"
+                          aria-label={a.kind === "coding" ? "Persetujuan coding agent" : "Persetujuan perintah shell"}
+                        >
+                          <div className="shell-card-head">
+                            <strong>
+                              {a.status === "pending"
+                                ? "Operasi menunggu persetujuan"
+                                : a.status === "executed"
+                                  ? "Operasi selesai dijalankan"
+                                  : a.status === "rejected"
+                                    ? "Operasi ditolak"
+                                    : "Operasi selesai diproses"}
+                            </strong>
+                            <span className="shell-status">{a.status}</span>
+                          </div>
+                          <code className="shell-command">{a.command || a.toolName || "Operasi coding"}</code>
+                          {a.status === "pending" && (
+                            <div className="shell-actions">
+                              <button type="button" disabled={decidingId === a.id} onClick={() => decideShellApproval(a, "approved")}>
+                                Setujui dan jalankan
+                              </button>
+                              <button type="button" className="ghost" disabled={decidingId === a.id} onClick={() => decideShellApproval(a, "rejected")}>
+                                Tolak
+                              </button>
+                            </div>
+                          )}
+                        </section>
+                      ))}
                     </div>
                   )}
-                </section>
-              ))}
+                </div>
+              )}
             </div>
-          )}
-          {sending && (
+          ))}
+          {transcript.trailingRuns.map((run) => (
+            <ChatActivity key={run.id} run={run} />
+          ))}
+          {sending && !hasRunningRun && (
             <div className="typing" role="status" aria-label="Agent sedang berpikir">
               <span />
               <span />
@@ -1955,7 +2152,7 @@ function Dashboard({
                           </span>
                           <span className="skill-text">
                             <strong>{skill.name}</strong>
-                            <span>{skill.instructions}</span>
+                            <span>{skill.description || skill.instructions}</span>
                           </span>
                           <span className="skill-state" aria-hidden="true">
                             {on ? <Check size={16} /> : <Plus size={16} />}
@@ -2180,6 +2377,48 @@ function Dashboard({
         </div>
       </main>
 
+      {deletingConv && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !deletingConvBusy) setDeletingConv(null);
+          }}
+        >
+          <section
+            className="settings confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-conv-title"
+            aria-describedby="delete-conv-desc"
+          >
+            <h2 id="delete-conv-title">Hapus percakapan ini?</h2>
+            <p id="delete-conv-desc">
+              Percakapan “{deletingConv.title ?? "Percakapan"}” dan semua pesannya akan dihapus
+              permanen. Tindakan ini tidak bisa dibatalkan.
+            </p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="ghost"
+                disabled={deletingConvBusy}
+                autoFocus
+                onClick={() => setDeletingConv(null)}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={deletingConvBusy}
+                onClick={() => void deleteConversation()}
+              >
+                {deletingConvBusy ? "Menghapus..." : "Hapus percakapan"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {settingsOpen && (
         <div
           className="modal-backdrop"
@@ -2283,29 +2522,43 @@ function Dashboard({
                 </section>
                 <section>
                   <h3>Skills</h3>
+                  <p className="muted">
+                    Skill adalah instruksi alur kerja. Agent memakai skill yang aktif saat pesan
+                    cocok dengan deskripsinya, atau saat dipanggil dengan /skill nama-skill. Kamu
+                    juga bisa meminta agent memasang skill baru langsung dari percakapan.
+                  </p>
                   <div className="col">
                     {skills.length === 0 && (
                       <p className="empty-note">Belum ada skill untuk agent ini.</p>
                     )}
-                    {skills.map((s) => (
-                      <div key={s.id} className="item">
-                        /{s.name}
-                        <div className="muted">{s.instructions}</div>
-                      </div>
+                    {skills.map((s: Any) => (
+                      <SkillItem
+                        key={s.id}
+                        skill={s}
+                        agentId={agent.id}
+                        refresh={loadAgentData}
+                      />
                     ))}
                   </div>
                   <SkillForm agentId={agent.id} refresh={loadAgentData} />
                 </section>
                 <section>
                   <h3>Memory</h3>
+                  <p className="muted">
+                    Catatan penting untuk agent ini. Memory yang dipin selalu masuk ke prompt;
+                    sisanya dipangkas agar ringkas dan bisa dicari agent lewat tool search_memory.
+                  </p>
                   <div className="col">
                     {memory.length === 0 && (
                       <p className="empty-note">Belum ada catatan memory untuk agent ini.</p>
                     )}
-                    {memory.map((m) => (
-                      <div key={m.id} className="item">
-                        {m.content}
-                      </div>
+                    {memory.map((m: Any) => (
+                      <MemoryItem
+                        key={m.id}
+                        entry={m}
+                        agentId={agent.id}
+                        refresh={loadAgentData}
+                      />
                     ))}
                   </div>
                   <MemoryForm agentId={agent.id} refresh={loadAgentData} />
@@ -2685,7 +2938,9 @@ function ProviderForm({ agent, onSaved }: Any) {
 }
 function SkillForm({ agentId, refresh }: Any) {
   const [n, setN] = useState("");
+  const [d, setD] = useState("");
   const [i, setI] = useState("");
+  const [busy, setBusy] = useState(false);
   return (
     <div className="col">
       <label>
@@ -2693,22 +2948,229 @@ function SkillForm({ agentId, refresh }: Any) {
         <input value={n} onChange={(e) => setN(e.target.value)} />
       </label>
       <label>
+        Deskripsi singkat
+        <input
+          value={d}
+          onChange={(e) => setD(e.target.value)}
+          placeholder="Misalnya: membuat laporan spreadsheet dari data kantor"
+        />
+      </label>
+      <label>
         Instruksi
         <textarea value={i} onChange={(e) => setI(e.target.value)} />
       </label>
       <button
+        disabled={busy || !n.trim() || !i.trim()}
         onClick={async () => {
-          await api(`/api/agents/${agentId}/skills`, {
-            method: "POST",
-            body: JSON.stringify({ name: n, instructions: i }),
-          });
-          setN("");
-          setI("");
-          refresh();
+          setBusy(true);
+          try {
+            await api(`/api/agents/${agentId}/skills`, {
+              method: "POST",
+              body: JSON.stringify({ name: n, description: d, instructions: i }),
+            });
+            setN("");
+            setD("");
+            setI("");
+            refresh();
+          } finally {
+            setBusy(false);
+          }
         }}
       >
         Tambah skill
       </button>
+    </div>
+  );
+}
+function SkillItem({ skill, agentId, refresh }: { skill: Any; agentId: string; refresh: Any }) {
+  const [editing, setEditing] = useState(false);
+  const [d, setD] = useState(String(skill.description ?? ""));
+  const [i, setI] = useState(String(skill.instructions ?? ""));
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const used = Number(skill.useCount ?? 0);
+  const enabled = skill.enabled !== false;
+  return (
+    <div className="item skill-item">
+      <div className="skill-item-head">
+        <div>
+          <strong>/{skill.name}</strong>
+          <span className={`chip ${enabled ? "" : "skill-disabled"}`}>
+            {enabled ? "Aktif" : "Nonaktif"}
+          </span>
+        </div>
+        <span className="muted">
+          {used === 0 ? "Belum pernah dipakai" : `Dipakai ${used} kali`}
+        </span>
+      </div>
+      {err && (
+        <p className="error" role="alert">
+          {err}
+        </p>
+      )}
+      {editing ? (
+        <div className="col">
+          <label>
+            Deskripsi singkat
+            <input value={d} onChange={(e) => setD(e.target.value)} />
+          </label>
+          <label>
+            Instruksi
+            <textarea value={i} onChange={(e) => setI(e.target.value)} />
+          </label>
+          <div className="row-actions">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try {
+                  await api(`/api/agents/${agentId}/skills/${skill.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ description: d, instructions: i }),
+                  });
+                  setEditing(false);
+                  refresh();
+                } catch (e: any) {
+                  setErr(e.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Simpan perubahan
+            </button>
+            <button type="button" className="ghost" onClick={() => setEditing(false)}>
+              Batal
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="muted">{skill.description || skill.instructions}</div>
+          <div className="row-actions">
+            <button type="button" className="ghost" onClick={() => setEditing(true)}>
+              Ubah
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try {
+                  await api(`/api/agents/${agentId}/skills/${skill.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ enabled: !enabled }),
+                  });
+                  refresh();
+                } catch (e: any) {
+                  setErr(e.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {enabled ? "Matikan" : "Aktifkan"}
+            </button>
+            {confirming ? (
+              <>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await api(`/api/agents/${agentId}/skills/${skill.id}`, {
+                        method: "DELETE",
+                      });
+                      refresh();
+                    } catch (e: any) {
+                      setErr(e.message);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Hapus permanen
+                </button>
+                <button type="button" className="ghost" onClick={() => setConfirming(false)}>
+                  Batal
+                </button>
+              </>
+            ) : (
+              <button type="button" className="ghost danger-text" onClick={() => setConfirming(true)}>
+                Hapus
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+function MemoryItem({ entry, agentId, refresh }: { entry: Any; agentId: string; refresh: Any }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const pinned = Boolean(entry.pinned);
+  return (
+    <div className="item memory-item">
+      <div className="memory-item-head">
+        <span>{entry.content}</span>
+        <button
+          type="button"
+          className={`icon-button ${pinned ? "is-active" : ""}`}
+          aria-pressed={pinned}
+          aria-label={pinned ? "Lepas pin memory" : "Pin memory"}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await api(`/api/agents/${agentId}/memory/${entry.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({ pinned: !pinned }),
+              });
+              refresh();
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <Pin size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="row-actions">
+        {confirming ? (
+          <>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await api(`/api/agents/${agentId}/memory/${entry.id}`, { method: "DELETE" });
+                  refresh();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Hapus permanen
+            </button>
+            <button className="ghost" onClick={() => setConfirming(false)}>
+              Batal
+            </button>
+          </>
+        ) : (
+          <button className="ghost danger-text" onClick={() => setConfirming(true)}>
+            Hapus
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -3035,49 +3497,142 @@ function TaskForm({ agentId, refresh }: Any) {
 function TelegramForm({ agentId, channels, refresh }: Any) {
   const [t, setT] = useState("");
   const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+  const channel = channels[0];
   return (
-    <div className="col">
-      {channels.map((c: Any) => (
-        <div key={c.id} className="item">
-          Telegram · {c.isHome ? "channel utama" : "bukan channel utama"}
+    <div className="telegram-app">
+      <div className="telegram-app-card">
+        <div>
+          <strong>Telegram</strong>
+          <p className="muted">Direct chat dan group dengan agent ini.</p>
+        </div>
+        <span className={`chip channel-status ${channel?.status ?? "disconnected"}`}>
+          <span className="status-dot" aria-hidden="true" />
+          {channel?.status === "connected" ? "Terhubung" : channel?.status === "error" ? "Error" : "Belum terhubung"}
+        </span>
+      </div>
+      {channel?.botUsername && (
+        <p className="telegram-bot-name">
+          Bot aktif: <strong>@{channel.botUsername}</strong>
+        </p>
+      )}
+      {channel?.error && (
+        <div className="error" role="alert">
+          {channel.error}
+        </div>
+      )}
+      <div className="row">
+        <button type="button" onClick={() => { setError(""); setMsg(""); setOpen(true); }}>
+          {channel ? "Ganti koneksi" : "Hubungkan Telegram"}
+        </button>
+        {channel && !channel.isHome && (
           <button
+            type="button"
             className="ghost"
             onClick={async () => {
-              await api(`/api/channels/${c.id}/home`, { method: "POST" });
-              refresh();
+              setError("");
+              try {
+                await api(`/api/channels/${channel.id}/home`, { method: "POST" });
+                refresh();
+              } catch (e: any) {
+                setError(e.message);
+              }
             }}
           >
             Jadikan home
           </button>
+        )}
+        {channel && (
+          <button
+            type="button"
+            className="ghost"
+            onClick={async () => {
+              setError("");
+              try {
+                await api(`/api/channels/${channel.id}`, { method: "DELETE" });
+                refresh();
+              } catch (e: any) {
+                setError(e.message);
+              }
+            }}
+          >
+            Putuskan
+          </button>
+        )}
+      </div>
+      {error && <div className="error" role="alert">{error}</div>}
+      {msg && <div className="info" role="status">{msg}</div>}
+      {open && (
+        <div className="dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <section className="dialog telegram-dialog" role="dialog" aria-modal="true" aria-labelledby="telegram-dialog-title">
+            <button type="button" className="ghost dialog-close" aria-label="Tutup dialog" onClick={() => setOpen(false)}>×</button>
+            <h3 id="telegram-dialog-title">Hubungkan Telegram</h3>
+            <p className="muted">Buat bot lewat @BotFather, lalu masukkan token bot di bawah. Token hanya digunakan untuk memasang webhook dan tidak ditampilkan kembali.</p>
+            <div className="telegram-instructions">
+              <p><strong>1.</strong> Buka direct chat bot dan tekan Start, atau tambahkan bot ke group.</p>
+              <p><strong>2.</strong> Pastikan PUBLIC_URL server menggunakan HTTPS dan dapat dijangkau Telegram.</p>
+              <p><strong>3.</strong> Setelah terhubung, tautkan Telegram ID kamu untuk mulai memakai agent.</p>
+            </div>
+            <label>
+              Token bot
+              <input
+                autoFocus
+                type="password"
+                value={t}
+                onChange={(e) => setT(e.target.value)}
+                placeholder="123456789:AA..."
+                autoComplete="off"
+              />
+            </label>
+            {error && <div className="error" role="alert">{error}</div>}
+            <div className="row dialog-actions">
+              <button type="button" className="secondary" onClick={() => setOpen(false)}>Batal</button>
+              <button
+                type="button"
+                disabled={busy || t.trim().length < 10}
+                onClick={async () => {
+                  setBusy(true);
+                  setError("");
+                  setMsg("");
+                  try {
+                    const d = await api(`/api/agents/${agentId}/channels/telegram`, {
+                      method: "POST",
+                      body: JSON.stringify({ botToken: t.trim() }),
+                    });
+                    setMsg(`Terhubung @${d.channel.botUsername}`);
+                    setT("");
+                    setOpen(false);
+                    refresh();
+                  } catch (e: any) {
+                    setError(e.message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {busy ? "Menghubungkan..." : "Hubungkan"}
+              </button>
+            </div>
+          </section>
         </div>
-      ))}
-      <label>
-        Token bot
-        <input type="password" value={t} onChange={(e) => setT(e.target.value)} />
-      </label>
-      <button
-        onClick={async () => {
-          try {
-            const d = await api(`/api/agents/${agentId}/channels/telegram`, {
-              method: "POST",
-              body: JSON.stringify({ botToken: t }),
-            });
-            setMsg(`Terhubung @${d.channel.botUsername}`);
-            setT("");
-            refresh();
-          } catch (e: any) {
-            setMsg(e.message);
-          }
-        }}
-      >
-        Hubungkan Telegram
-      </button>
-      {msg && <span className="muted">{msg}</span>}
+      )}
     </div>
   );
 }
 function LinkForm({ channels, refresh }: Any) {
   const [id, setId] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   if (!channels[0])
     return (
       <p className="muted">
@@ -3092,17 +3647,28 @@ function LinkForm({ channels, refresh }: Any) {
         <input value={id} onChange={(e) => setId(e.target.value)} />
       </label>
       <button
+        type="button"
+        disabled={busy || !/^\d+$/.test(id.trim())}
         onClick={async () => {
-          await api(`/api/channels/${channels[0].id}/link`, {
-            method: "POST",
-            body: JSON.stringify({ externalUserId: id }),
-          });
-          setId("");
-          refresh();
+          setBusy(true);
+          setError("");
+          try {
+            await api(`/api/channels/${channels[0].id}/link`, {
+              method: "POST",
+              body: JSON.stringify({ externalUserId: id.trim() }),
+            });
+            setId("");
+            refresh();
+          } catch (e: any) {
+            setError(e.message);
+          } finally {
+            setBusy(false);
+          }
         }}
       >
-        Tautkan akun saya
+        {busy ? "Menautkan..." : "Tautkan akun saya"}
       </button>
+      {error && <div className="error" role="alert">{error}</div>}
     </div>
   );
 }

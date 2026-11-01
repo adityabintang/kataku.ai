@@ -6,3 +6,9 @@ dist/
 *.log
 bun.lock
 .DS_Store
+docs/
+CODING-AGENT-DAYTONA.md
+DESIGN.md
+PRD_kataku.ai.md
+AGENTS.md
+daytona-llms-full.txt

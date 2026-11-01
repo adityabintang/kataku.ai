@@ -35,6 +35,7 @@ Token didefinisikan di `:root` dalam `apps/web/src/styles.css`. Gunakan nama tok
 | `--color-error` | `#c43d2e` | Error, aksi destruktif, status dicabut |
 | `--color-info` | `#2f5fe0` | Status informasional |
 | `--color-inverse-muted` | `rgba(255,255,255,0.65)` | Teks sekunder di atas permukaan ink |
+| `--color-overlay` | `rgba(5,5,5,0.48)` | Overlay dialog di atas halaman |
 | `--focus-ring` | `0 0 0 3px rgba(232,89,12,0.35)` | Ring fokus keyboard yang terlihat |
 
 Catatan kontras: warna abu Pencil `#9a9a9a` untuk teks kecil tidak lolos WCAG AA di atas putih. Di web, teks kecil memakai `--color-ink-secondary` atau `--color-ink-tertiary`. Jangan turunkan kontras teks di bawah 4.5:1 untuk teks normal.
