@@ -1,6 +1,6 @@
 # kataku.ai
 
-Platform AI agent dengan dashboard chat dan channel Telegram, sesuai [PRD_ kataku.ai.md](./PRD_%20kataku.ai.md).
+Platform AI agent dengan dashboard chat dan channel Telegram.
 
 ## Stack
 
