@@ -71,10 +71,11 @@ export async function enqueuePersistentRun(input: {
       RETURNING id`;
     const runs = await tx<any[]>`
       INSERT INTO coding_runs (
-        organization_id, agent_id, conversation_id, user_id, status, request_id, last_progress_at
+        organization_id, agent_id, conversation_id, user_id, status, request_id,
+        persistent, last_progress_at
       ) VALUES (
         ${input.organizationId}, ${input.agentId}, ${input.conversationId}, ${input.userId},
-        'queued', ${input.requestId}, now()
+        'queued', ${input.requestId}, true, now()
       )
       RETURNING id`;
     if (input.initialState) {
@@ -106,7 +107,8 @@ export async function claimReadyRun(workerId: string, leaseMs: number): Promise<
     const candidates = await tx<any[]>`
       SELECT id
       FROM coding_runs
-      WHERE stop_requested_at IS NULL
+      WHERE persistent = true
+        AND stop_requested_at IS NULL
         AND (
           (status IN ('queued', 'retrying') AND (retry_at IS NULL OR retry_at <= now()))
           OR (status='running' AND lease_expires_at < now())

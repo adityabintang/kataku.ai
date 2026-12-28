@@ -4,6 +4,7 @@ ALTER TABLE coding_runs ADD CONSTRAINT coding_runs_status_check CHECK (
 );
 
 ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS request_id text;
+ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS persistent boolean NOT NULL DEFAULT false;
 ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS lease_owner text;
 ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS lease_version bigint NOT NULL DEFAULT 0;
 ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
@@ -30,7 +31,8 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM coding_runs
-    WHERE status IN ('queued', 'running', 'retrying', 'waiting', 'waiting_input')
+    WHERE persistent = true
+      AND status IN ('queued', 'running', 'retrying', 'waiting', 'waiting_input')
     GROUP BY conversation_id
     HAVING count(*) > 1
   ) THEN
@@ -38,9 +40,11 @@ BEGIN
   END IF;
 END $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS coding_runs_one_active_conversation_idx
+DROP INDEX IF EXISTS coding_runs_one_active_conversation_idx;
+CREATE UNIQUE INDEX coding_runs_one_active_conversation_idx
   ON coding_runs (conversation_id)
-  WHERE status IN ('queued', 'running', 'retrying', 'waiting', 'waiting_input');
+  WHERE persistent = true
+    AND status IN ('queued', 'running', 'retrying', 'waiting', 'waiting_input');
 CREATE INDEX IF NOT EXISTS coding_runs_ready_queue_idx
   ON coding_runs (COALESCE(retry_at, created_at), created_at)
   WHERE status IN ('queued', 'retrying');
