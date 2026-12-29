@@ -1,6 +1,7 @@
 import { currentLiveAnswer, useLive } from "./CodingLive";
 import type { Agent } from "@kataku/shared-types";
 import {
+  PanelLeft,
   ArrowLeft,
   BookOpen,
   Check,
@@ -472,7 +473,7 @@ function Dashboard({
   const [projectPanelOpen, setProjectPanelOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [projectPanelWidth, setProjectPanelWidth] = useState(420);
+  const [projectPanelWidth, setProjectPanelWidth] = useState(560);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
@@ -1767,12 +1768,14 @@ function Dashboard({
           <div className="chat-actions">
             <button
               type="button"
-              className="ghost small"
+              className="icon-button"
               aria-controls="workspace-sidebar"
               aria-expanded={sidebarVisible}
+              aria-label={sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
+              title={sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
               onClick={toggleSidebar}
             >
-              {sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
+              <PanelLeft size={18} aria-hidden="true" />
             </button>
             {!project&&hasPatch&&!standaloneId&&(!previewEvent||previewEvent.payload.message)&&<button className="ghost small" disabled={recovering} onClick={recoverPreview}>{recovering?"Memulihkan…":"Pulihkan preview"}</button>}
             {project && (

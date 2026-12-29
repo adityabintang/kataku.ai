@@ -83,9 +83,9 @@ export default function ClarificationCard({
                       checked={choice === "custom"}
                       onChange={() => setChoice("custom")}
                     />
-                    <span className="kataku-clarification-option-copy">Tulis jawaban sendiri</span>
+                    <span className="visually-hidden">Tulis jawaban sendiri</span>
                   </label>
-                  <label className="kataku-clarification-input-label" htmlFor={`${instanceId}-custom-input`}>
+                  <label className="visually-hidden" htmlFor={`${instanceId}-custom-input`}>
                     Jawaban Anda
                   </label>
                   <input
@@ -105,10 +105,8 @@ export default function ClarificationCard({
                 </div>
               )}
             </fieldset>
-            <p className="kataku-clarification-skip-note">
-              Lewati akan menghentikan pekerjaan ini.
-            </p>
             <div className="kataku-clarification-actions">
+              <p className="kataku-clarification-skip-note">Lewati akan menghentikan pekerjaan ini.</p>
               <button
                 type="button"
                 className="ghost small kataku-clarification-skip"

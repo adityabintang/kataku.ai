@@ -62,7 +62,9 @@ export async function smokeClarificationBrowser(
     idleTimeout: 255,
     fetch(request) {
       const path = new URL(request.url).pathname;
-      if (path.startsWith("/api/")) return route(request);
+      if (path.startsWith("/api/")) {
+        return route(request);
+      }
       if (/^\/assets\/[\w.-]+$/.test(path)) return new Response(Bun.file(join(dist, path.slice(1))));
       return new Response(Bun.file(join(dist, "index.html")));
     },
@@ -101,7 +103,7 @@ export async function smokeClarificationBrowser(
     const expect = (expression: string, description: string) => waitFor(() => evaluate(expression), description);
     const click = (selector: string) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const press = async (key: string, code: number) => {
-      await call("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code });
+      await call("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, ...(key === "Enter" ? { text: "\r" } : {}) });
       await call("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code });
     };
     const type = (text: string) => call("Input.insertText", { text });
@@ -120,6 +122,8 @@ export async function smokeClarificationBrowser(
         "document.querySelector('.kataku-clarification')?.innerText.includes('Platform apa yang digunakan?')",
         "clarification card",
       );
+      // Opening a conversation loads messages and runs separately; let both settle before typing.
+      await Bun.sleep(1500);
     };
     debug = () => evaluate("({page: location.href, text: document.body.innerText.slice(-1300)})");
 
@@ -130,14 +134,12 @@ export async function smokeClarificationBrowser(
     await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await call("Page.navigate", { url });
     await expect("document.querySelector('.new-chat:not(:disabled)') && !document.querySelector('.loading-data')", "dashboard");
+    // The first dashboard load also replaces run data; let it finish before choosing a conversation.
+    await Bun.sleep(3000);
 
     await startClarification("Klarifikasi UI");
     assert.equal(await evaluate("document.querySelectorAll('.kataku-clarification-option input').length"), 3);
     assert.equal(await evaluate("document.querySelector('.kataku-clarification').innerText.includes('Buka lewat browser.')"), true);
-    await Bun.write(
-      "/tmp/kataku-clarification-ui.jpg",
-      Buffer.from((await call("Page.captureScreenshot", { format: "jpeg", quality: 82 })).data, "base64"),
-    );
     await click(".kataku-clarification-option input[type='radio']");
     assert.equal(await evaluate("document.querySelector('.kataku-clarification-option input').checked"), true);
     await click(".kataku-clarification-actions button[type='submit']");

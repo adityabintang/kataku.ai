@@ -1,3 +1,4 @@
+import { Code2, Download, FileDiff, Maximize2, Monitor, RotateCw, X } from "lucide-react";
 import { ChangeList, type LiveEvent } from "./CodingLive";
 import { WebPreview } from "./chat/outputs";
 import { common, createLowlight } from "lowlight";
@@ -195,7 +196,7 @@ function Tree({
               {isDirectory ? (open ? "⌄" : "›") : ""}
             </span>
             <span className={`kataku-project-tree-mark${isDirectory ? " is-folder" : " is-file"}`} aria-hidden="true" />
-            <span className="kataku-project-tree-label">{node.label}</span>
+            <span className="kataku-project-tree-label" title={node.label}>{node.label}</span>
           </button>
           {isDirectory && open && (
             <ul role="group">{render(node.children!, level + 1)}</ul>
@@ -397,91 +398,93 @@ export default function ProjectPanel({
       }}
     >
       <header className="kataku-project-header">
+        <nav className="kataku-project-tabs" aria-label="Tampilan proyek">
+          {(
+            [
+              ["preview", "Preview", Monitor],
+              ["files", "File", Code2],
+              ["changes", "Perubahan", FileDiff],
+            ] as const
+          )
+            .filter(([id]) => id !== "preview" || project.previewSupported)
+            .map(([id, label, Icon]) => {
+              const active = id === "preview" ? preview : id === "changes" ? tab === id : !preview && tab !== "changes";
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="kataku-project-tab"
+                  aria-pressed={active}
+                  title={label}
+                  onClick={() => {
+                    setError("");
+                    setTab(id);
+                  }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+        </nav>
         <div className="kataku-project-identity">
-          <div>
-            <p className="kataku-project-kicker">Ruang proyek</p>
-            <h2>{project.stack.label}</h2>
-          </div>
-          <span className={`kataku-project-build is-${buildState}`}>
+          <h2>{project.stack.label}</h2>
+          <span className={`kataku-project-build is-${buildState}`} title={buildLabel}>
             <span className="kataku-project-build-dot" aria-hidden="true" />
-            {buildLabel}
+            <span className="visually-hidden">{buildLabel}</span>
           </span>
         </div>
-        <button ref={closeButton} type="button" className="ghost small kataku-project-close" onClick={close}>
-          Tutup
-        </button>
+        <div className="kataku-project-actions" role="group" aria-label="Aksi proyek">
+          {preview && canBuild && !isolated && (
+            <button
+              type="button"
+              className="kataku-project-action"
+              title="Muat ulang"
+              disabled={sending || pending || buildState === "building"}
+              onClick={refresh}
+            >
+              <RotateCw size={16} aria-hidden="true" />
+              <span className="visually-hidden">Muat ulang</span>
+            </button>
+          )}
+          {document.fullscreenEnabled && (
+            <button
+              type="button"
+              className="kataku-project-action"
+              title="Layar penuh"
+              onClick={() => {
+                const action = document.fullscreenElement
+                  ? document.exitFullscreen()
+                  : panel.current?.requestFullscreen();
+                action?.catch(() => setError("Tampilan layar penuh gagal dibuka."));
+              }}
+            >
+              <Maximize2 size={16} aria-hidden="true" />
+              <span className="visually-hidden">Layar penuh</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="kataku-project-action"
+            title={downloading ? "Mengunduh…" : "Unduh ZIP"}
+            disabled={downloading || !project.files.length}
+            onClick={download}
+          >
+            <Download size={16} aria-hidden="true" />
+            <span className="visually-hidden">{downloading ? "Mengunduh…" : "Unduh ZIP"}</span>
+          </button>
+          <button
+            ref={closeButton}
+            type="button"
+            className="kataku-project-action"
+            title="Tutup panel proyek"
+            onClick={close}
+          >
+            <X size={16} aria-hidden="true" />
+            <span className="visually-hidden">Tutup panel proyek</span>
+          </button>
+        </div>
       </header>
-      <nav className="kataku-project-tabs" aria-label="Tampilan proyek">
-        {project.previewSupported && (
-          <button
-            type="button"
-            className="kataku-project-tab"
-            aria-pressed={preview}
-            onClick={() => {
-              setError("");
-              setTab("preview");
-            }}
-          >
-            Preview
-          </button>
-        )}
-        <button
-          type="button"
-          className="kataku-project-tab"
-          aria-pressed={!preview && tab !== "changes"}
-          onClick={() => {
-            setError("");
-            setTab("files");
-          }}
-        >
-          File
-        </button>
-        <button
-          type="button"
-          className="kataku-project-tab"
-          aria-pressed={tab === "changes"}
-          onClick={() => {
-            setError("");
-            setTab("changes");
-          }}
-        >
-          Perubahan
-        </button>
-      </nav>
-      <div className="kataku-project-actions" aria-label="Aksi proyek">
-        {preview && canBuild && !isolated && (
-          <button
-            type="button"
-            className="ghost small kataku-project-action"
-            disabled={sending || pending || buildState === "building"}
-            onClick={refresh}
-          >
-            Muat ulang
-          </button>
-        )}
-        {document.fullscreenEnabled && (
-          <button
-            type="button"
-            className="ghost small kataku-project-action"
-            onClick={() => {
-              const action = document.fullscreenElement
-                ? document.exitFullscreen()
-                : panel.current?.requestFullscreen();
-              action?.catch(() => setError("Tampilan layar penuh gagal dibuka."));
-            }}
-          >
-            Layar penuh
-          </button>
-        )}
-        <button
-          type="button"
-          className="ghost small kataku-project-action"
-          disabled={downloading || !project.files.length}
-          onClick={download}
-        >
-          {downloading ? "Mengunduh…" : "Unduh ZIP"}
-        </button>
-      </div>
       {error && (
         <p className="coding-project-notice kataku-project-notice is-error" role="alert">
           {error}
@@ -513,7 +516,7 @@ export default function ProjectPanel({
               </p>
             )}
             {(pending || buildState === "building") && (
-              <p className="coding-project-notice kataku-project-notice" role="status">
+              <p className={`coding-project-notice kataku-project-notice${isolated ? "" : " is-empty"}`} role="status">
                 Menyiapkan preview…
               </p>
             )}
@@ -523,7 +526,7 @@ export default function ProjectPanel({
               </p>
             )}
             {!previewUrl && !pending && buildState === "idle" && (
-              <p className="coding-project-notice kataku-project-notice" role="status">
+              <p className="coding-project-notice kataku-project-notice is-empty" role="status">
                 {sending
                   ? "Agent sedang menyiapkan file proyek."
                   : canBuild
@@ -570,14 +573,15 @@ export default function ProjectPanel({
                           Coba lagi
                         </button>
                       </div>
-                    ) : highlighted !== null ? (
-                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
-                        <code>{highlighted}</code>
-                      </pre>
                     ) : (
-                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
-                        <code>{content}</code>
-                      </pre>
+                      <div className="kataku-project-code">
+                        <pre className="kataku-project-lines" aria-hidden="true">
+                          {content!.replace(/\n$/, "").split("\n").map((_, index) => index + 1).join("\n")}
+                        </pre>
+                        <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
+                          <code>{highlighted ?? content}</code>
+                        </pre>
+                      </div>
                     )}
                   </div>
                 </section>

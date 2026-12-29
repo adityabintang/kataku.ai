@@ -373,19 +373,22 @@ try {
   assert.equal(thread.messages[1].versions.ids.length, 2);
   assert.ok((await sql`SELECT count(*)::int AS n FROM messages WHERE conversation_id=${queued.conversationId} AND role='user'`)[0]!.n === 1);
 
-  for (const prompt of ["Klarifikasi UI", "Klarifikasi UI custom", "Lewati"]) {
-    const conversationId = await fresh(prompt);
-    const result = await chat({ mode: "agent", conversationId, content: prompt });
-    const pending = await waitForRunStatus(result.runId, "waiting_input");
-    assert.equal(pending.conversation_id, conversationId);
-  }
+  // Optional: set CHAT_SMOKE_BROWSER to a Chromium path after building apps/web.
+  if (process.env.CHAT_SMOKE_BROWSER) {
+    for (const prompt of ["Klarifikasi UI", "Klarifikasi UI custom", "Lewati"]) {
+      const conversationId = await fresh(prompt);
+      const result = await chat({ mode: "agent", conversationId, content: prompt });
+      const pending = await waitForRunStatus(result.runId, "waiting_input");
+      assert.equal(pending.conversation_id, conversationId);
+    }
 
-  const { smokeClarificationBrowser } = await import("./smoke-clarification-browser");
-  await smokeClarificationBrowser(
-    "/repl/tools/bin/chromium",
-    (request) => endpoint.fetch(request),
-    org!.id as string,
-  );
+    const { smokeClarificationBrowser } = await import("./smoke-clarification-browser");
+    await smokeClarificationBrowser(
+      process.env.CHAT_SMOKE_BROWSER,
+      (request) => endpoint.fetch(request),
+      org!.id as string,
+    );
+  }
 
   console.log("Chat HTTP smoke passed");
 } finally {
