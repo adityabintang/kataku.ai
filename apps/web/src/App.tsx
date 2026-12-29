@@ -35,6 +35,7 @@ import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
 import LogoMark from "./LogoMark";
 import ProjectPanel, { useCodingProject } from "./ProjectPanel";
+import PanelResizeHandle from "./PanelResizeHandle";
 import ChatThread from "./chat/ChatThread";
 import { Context } from "./chat/agent-state";
 import { Attachment as AttachmentChip, ModelSelector, PromptInput } from "./chat/composer";
@@ -463,6 +464,8 @@ function Dashboard({
     ? storedMode === "plan" || storedMode === "agent" ? storedMode : serverMode === "agent" ? "agent" : "plan"
     : draftMode;
   const [projectPanelOpen, setProjectPanelOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(248);
+  const [projectPanelWidth, setProjectPanelWidth] = useState(420);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
@@ -1279,7 +1282,15 @@ function Dashboard({
       ]
     : [];
   return (
-    <div className="layout" data-mobile-tab={mobileTab} data-project-open={showProject || undefined}>
+    <div
+      className="layout"
+      data-mobile-tab={mobileTab}
+      data-project-open={showProject || undefined}
+      style={{
+        "--sidebar-width": `${sidebarWidth}px`,
+        "--project-panel-width": `${projectPanelWidth}px`,
+      } as React.CSSProperties}
+    >
       <div className="rail" aria-label="Agent">
         <span className="rail-logo" aria-hidden="true">
           <LogoMark focusable="false" />
@@ -1678,6 +1689,14 @@ function Dashboard({
           </div>
         </div>
       </aside>
+      <PanelResizeHandle
+        label="Ubah lebar navigasi"
+        edge="left"
+        value={sidebarWidth}
+        min={200}
+        max={360}
+        onChange={setSidebarWidth}
+      />
 
       <main
         className="chat"
@@ -2135,10 +2154,20 @@ function Dashboard({
         onPick={selectArtifacts}
       />}
       {showProject && project && (
-        <ProjectPanel events={live} key={project.id} project={project} orgId={orgId} sending={sending} close={() => {
-          setProjectPanelOpen(false);
-          requestAnimationFrame(() => projectButton.current?.focus());
-        }} />
+        <>
+          <PanelResizeHandle
+            label="Ubah lebar panel proyek"
+            edge="right"
+            value={projectPanelWidth}
+            min={320}
+            max={600}
+            onChange={setProjectPanelWidth}
+          />
+          <ProjectPanel events={live} key={project.id} project={project} orgId={orgId} sending={sending} close={() => {
+            setProjectPanelOpen(false);
+            requestAnimationFrame(() => projectButton.current?.focus());
+          }} />
+        </>
       )}
 
       {deletingConv && (

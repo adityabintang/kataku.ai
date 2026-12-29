@@ -1,8 +1,16 @@
 import { ChangeList, type LiveEvent } from "./CodingLive";
 import { WebPreview } from "./chat/outputs";
 import { common, createLowlight } from "lowlight";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api } from "./api";
+import "./project-panel.css";
 
 export type CodingProject = {
   id: string;
@@ -61,30 +69,152 @@ function Tree({
   selected: string;
   select: (path: string) => void;
 }) {
-  const sorted = [...nodes.values()].sort(
-    (a, b) =>
-      Number(Boolean(b.children)) - Number(Boolean(a.children)) || a.label.localeCompare(b.label),
-  );
-  return (
-    <ul>
-      {sorted.map((node) => (
-        <li key={node.path}>
-          {node.children ? (
-            <details>
-              <summary>{node.label}</summary>
-              <Tree nodes={node.children} selected={selected} select={select} />
-            </details>
-          ) : (
-            <button
-              type="button"
-              aria-current={selected === node.path ? "true" : undefined}
-              onClick={() => select(node.path)}
-            >
-              {node.label}
-            </button>
+  const treeRef = useRef<HTMLUListElement>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    const paths = new Set<string>();
+    const visit = (branch: Map<string, FileNode>) => {
+      for (const node of branch.values()) {
+        if (node.children) {
+          paths.add(node.path);
+          visit(node.children);
+        }
+      }
+    };
+    visit(nodes);
+    return paths;
+  });
+  const [focusedPath, setFocusedPath] = useState("");
+  const visibleNodes = useMemo(() => {
+    const map = new Map<string, FileNode>();
+    const visit = (branch: Map<string, FileNode>) => {
+      for (const node of branch.values()) {
+        map.set(node.path, node);
+        if (node.children) visit(node.children);
+      }
+    };
+    visit(nodes);
+    return map;
+  }, [nodes]);
+  const visiblePaths = useMemo(() => {
+    const paths: string[] = [];
+    const visit = (branch: Map<string, FileNode>) => {
+      const sorted = [...branch.values()].sort(
+        (a, b) =>
+          Number(Boolean(b.children)) - Number(Boolean(a.children)) ||
+          a.label.localeCompare(b.label),
+      );
+      for (const node of sorted) {
+        paths.push(node.path);
+        if (node.children && expanded.has(node.path)) visit(node.children);
+      }
+    };
+    visit(nodes);
+    return paths;
+  }, [expanded, nodes]);
+  const tabStop = focusedPath || (visiblePaths.includes(selected) ? selected : visiblePaths[0] ?? "");
+
+  useEffect(() => {
+    if (!focusedPath) return;
+    const item = [
+      ...(treeRef.current?.querySelectorAll<HTMLButtonElement>('[role="treeitem"]') ?? []),
+    ].find((candidate) => candidate.dataset.treePath === focusedPath);
+    item?.focus();
+  }, [focusedPath, visiblePaths]);
+
+  function toggle(path: string) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  }
+
+  function onTreeKeyDown(event: ReactKeyboardEvent<HTMLUListElement>) {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || target.dataset.treePath === undefined) return;
+    const path = target.dataset.treePath;
+    const node = visibleNodes.get(path);
+    const index = visiblePaths.indexOf(path);
+    const focus = (nextPath: string | undefined) => {
+      if (!nextPath) return;
+      event.preventDefault();
+      setFocusedPath(nextPath);
+    };
+
+    if (event.key === "ArrowDown") focus(visiblePaths[index + 1]);
+    else if (event.key === "ArrowUp") focus(visiblePaths[index - 1]);
+    else if (event.key === "Home") focus(visiblePaths[0]);
+    else if (event.key === "End") focus(visiblePaths.at(-1));
+    else if (event.key === "ArrowRight" && node?.children) {
+      event.preventDefault();
+      if (!expanded.has(path)) toggle(path);
+      else focus(visiblePaths[index + 1]);
+    } else if (event.key === "ArrowLeft") {
+      if (node?.children && expanded.has(path)) {
+        event.preventDefault();
+        toggle(path);
+      } else {
+        focus(path.slice(0, path.lastIndexOf("/")) || undefined);
+      }
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (node?.children) toggle(path);
+      else select(path);
+    }
+  }
+
+  const render = (branch: Map<string, FileNode>, level: number): ReactNode => {
+    const sorted = [...branch.values()].sort(
+      (a, b) =>
+        Number(Boolean(b.children)) - Number(Boolean(a.children)) || a.label.localeCompare(b.label),
+    );
+    return sorted.map((node, index) => {
+      const isDirectory = Boolean(node.children);
+      const open = expanded.has(node.path);
+      return (
+        <li key={node.path} role="none">
+          <button
+            type="button"
+            className={`kataku-project-tree-item${selected === node.path ? " is-selected" : ""}${isDirectory ? " is-directory" : " is-file"}`}
+            role="treeitem"
+            aria-level={level}
+            aria-posinset={index + 1}
+            aria-setsize={sorted.length}
+            aria-expanded={isDirectory ? open : undefined}
+            aria-selected={!isDirectory && selected === node.path}
+            tabIndex={tabStop === node.path ? 0 : -1}
+            data-tree-path={node.path}
+            onFocus={() => setFocusedPath(node.path)}
+            onClick={() => {
+              setFocusedPath(node.path);
+              if (isDirectory) toggle(node.path);
+              else select(node.path);
+            }}
+          >
+            <span className="kataku-project-tree-caret" aria-hidden="true">
+              {isDirectory ? (open ? "⌄" : "›") : ""}
+            </span>
+            <span className={`kataku-project-tree-mark${isDirectory ? " is-folder" : " is-file"}`} aria-hidden="true" />
+            <span className="kataku-project-tree-label">{node.label}</span>
+          </button>
+          {isDirectory && open && (
+            <ul role="group">{render(node.children!, level + 1)}</ul>
           )}
         </li>
-      ))}
+      );
+    });
+  };
+
+  return (
+    <ul
+      ref={treeRef}
+      className="kataku-project-tree-root"
+      role="tree"
+      aria-label="Struktur file proyek"
+      aria-describedby="kataku-project-tree-help"
+      onKeyDown={onTreeKeyDown}
+    >
+      {render(nodes, 1)}
     </ul>
   );
 }
@@ -146,7 +276,7 @@ export default function ProjectPanel({
   );
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  const [width, setWidth] = useState(420);
+  const [fileAttempt, setFileAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const panel = useRef<HTMLElement>(null);
@@ -162,6 +292,12 @@ export default function ProjectPanel({
       : (project.files[0] ?? "");
   const tree = useMemo(() => fileTree(project.files), [project.files]);
   const buildState = project.buildStatus;
+  const buildLabel = {
+    idle: "Belum dibangun",
+    building: "Sedang dibangun",
+    ready: "Siap",
+    failed: "Gagal",
+  }[buildState];
   const previewUrl = project.previewUrl;
   const frameUrl = previewUrl && URL.canParse(previewUrl) ? new URL(previewUrl) : null;
   const isolated = frameUrl?.protocol === "https:" && frameUrl.origin !== window.location.origin;
@@ -204,7 +340,7 @@ export default function ProjectPanel({
         if (!controller.signal.aborted) setError(err.message);
       });
     return () => controller.abort();
-  }, [base, displayPath, preview, project.revision, tab]);
+  }, [base, displayPath, fileAttempt, preview, project.revision, tab]);
 
   const content =
     source?.path === displayPath && source.revision === project.revision
@@ -253,25 +389,33 @@ export default function ProjectPanel({
   return (
     <aside
       id="coding-project-panel"
-      className="coding-project-panel"
+      className="coding-project-panel kataku-project-panel"
       ref={panel}
       aria-label="Proyek"
-      style={{ width }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !document.fullscreenElement) close();
       }}
     >
-      <div className="coding-project-toolbar">
-        <strong>{project.stack.label}</strong>
-        <button ref={closeButton} type="button" className="ghost small" onClick={close}>
+      <header className="kataku-project-header">
+        <div className="kataku-project-identity">
+          <div>
+            <p className="kataku-project-kicker">Ruang proyek</p>
+            <h2>{project.stack.label}</h2>
+          </div>
+          <span className={`kataku-project-build is-${buildState}`}>
+            <span className="kataku-project-build-dot" aria-hidden="true" />
+            {buildLabel}
+          </span>
+        </div>
+        <button ref={closeButton} type="button" className="ghost small kataku-project-close" onClick={close}>
           Tutup
         </button>
-      </div>
-      <div className="coding-project-toolbar" aria-label="Tampilan proyek">
+      </header>
+      <nav className="kataku-project-tabs" aria-label="Tampilan proyek">
         {project.previewSupported && (
           <button
             type="button"
-            className="ghost small"
+            className="kataku-project-tab"
             aria-pressed={preview}
             onClick={() => {
               setError("");
@@ -283,7 +427,7 @@ export default function ProjectPanel({
         )}
         <button
           type="button"
-          className="ghost small"
+          className="kataku-project-tab"
           aria-pressed={!preview && tab !== "changes"}
           onClick={() => {
             setError("");
@@ -293,16 +437,22 @@ export default function ProjectPanel({
           File
         </button>
         <button
-          className="ghost small"
+          type="button"
+          className="kataku-project-tab"
           aria-pressed={tab === "changes"}
-          onClick={() => setTab("changes")}
+          onClick={() => {
+            setError("");
+            setTab("changes");
+          }}
         >
           Perubahan
         </button>
+      </nav>
+      <div className="kataku-project-actions" aria-label="Aksi proyek">
         {preview && canBuild && !isolated && (
           <button
             type="button"
-            className="ghost small"
+            className="ghost small kataku-project-action"
             disabled={sending || pending || buildState === "building"}
             onClick={refresh}
           >
@@ -312,7 +462,7 @@ export default function ProjectPanel({
         {document.fullscreenEnabled && (
           <button
             type="button"
-            className="ghost small"
+            className="ghost small kataku-project-action"
             onClick={() => {
               const action = document.fullscreenElement
                 ? document.exitFullscreen()
@@ -325,105 +475,121 @@ export default function ProjectPanel({
         )}
         <button
           type="button"
-          className="ghost small"
+          className="ghost small kataku-project-action"
           disabled={downloading || !project.files.length}
           onClick={download}
         >
-          Unduh ZIP
+          {downloading ? "Mengunduh…" : "Unduh ZIP"}
         </button>
       </div>
-      <label className="coding-project-size">
-        Lebar panel
-        <input
-          type="range"
-          min={320}
-          max={600}
-          step={20}
-          value={width}
-          onChange={(event) => setWidth(event.currentTarget.valueAsNumber)}
-        />
-      </label>
       {error && (
-        <p className="coding-project-notice" role="alert">
+        <p className="coding-project-notice kataku-project-notice is-error" role="alert">
           {error}
         </p>
       )}
-      {tab === "changes" ? (
-        <ChangeList events={events} />
-      ) : preview ? (
-        <>
-          {isolated && (
-            <>
-              <WebPreview
-                url={frameUrl.href}
-                frameKey={`${previewUrl}/${reload}`}
-                onReload={canBuild ? refresh : undefined}
-                reloading={sending || pending || buildState === "building"}
-              />
-              <p className="coding-project-notice">Daytona dapat meminta konfirmasi saat pertama dibuka.</p>
-            </>
-          )}
-          {previewUrl && !isolated && (
-            <p className="coding-project-notice" role="alert">
-              URL preview tidak valid.
-            </p>
-          )}
-          {(pending || buildState === "building") && (
-            <p className="coding-project-notice" role="status">
-              Menyiapkan preview…
-            </p>
-          )}
-          {buildState === "failed" && !pending && (
-            <p className="coding-project-notice" role="alert">
-              {project.buildError || "Build gagal. Perbaiki source atau muat ulang preview."}
-            </p>
-          )}
-          {!previewUrl && !pending && buildState === "idle" && (
-            <p className="coding-project-notice" role="status">
-              {sending
-                ? "Agent sedang menyiapkan file proyek."
-                : canBuild
-                  ? "Preview sedang disiapkan."
-                  : "Preview memerlukan index.html di folder utama."}
-            </p>
-          )}
-        </>
-      ) : (
-        <>
-          {!project.previewSupported && (
-            <p className="coding-project-notice">
-              {project.runtime
-                ? "Runtime preview belum tersedia. Unduh ZIP dan buka README.md untuk menjalankan proyek."
-                : "Jalankan proyek secara lokal dengan petunjuk di README.md."}
-            </p>
-          )}
-          {project.files.length ? (
-            <div className="coding-project-files">
-              <nav className="coding-project-tree" aria-label="File proyek">
-                <Tree nodes={tree} selected={displayPath} select={setSelected} />
-              </nav>
-              <section className="coding-project-source" aria-label="Source code">
-                <p>{displayPath}</p>
-                {content === undefined && !error ? (
-                  <p role="status">Memuat file…</p>
-                ) : highlighted !== null ? (
-                  <pre tabIndex={0}>
-                    <code>{highlighted}</code>
-                  </pre>
-                ) : (
-                  <pre tabIndex={0}>
-                    <code>{content}</code>
-                  </pre>
-                )}
-              </section>
-            </div>
-          ) : (
-            <p className="coding-project-notice" role="status">
-              Belum ada file proyek.
-            </p>
-          )}
-        </>
-      )}
+      <div className="kataku-project-body">
+        {tab === "changes" ? (
+          <div className="kataku-project-changes">
+            <ChangeList events={events} />
+          </div>
+        ) : preview ? (
+          <div className="kataku-project-preview">
+            {isolated && (
+              <>
+                <WebPreview
+                  url={frameUrl.href}
+                  frameKey={`${previewUrl}/${reload}`}
+                  onReload={canBuild ? refresh : undefined}
+                  reloading={sending || pending || buildState === "building"}
+                />
+                <p className="coding-project-notice kataku-project-notice">
+                  Daytona dapat meminta konfirmasi saat pertama dibuka.
+                </p>
+              </>
+            )}
+            {previewUrl && !isolated && (
+              <p className="coding-project-notice kataku-project-notice is-error" role="alert">
+                URL preview tidak valid.
+              </p>
+            )}
+            {(pending || buildState === "building") && (
+              <p className="coding-project-notice kataku-project-notice" role="status">
+                Menyiapkan preview…
+              </p>
+            )}
+            {buildState === "failed" && !pending && (
+              <p className="coding-project-notice kataku-project-notice is-error" role="alert">
+                {project.buildError || "Build gagal. Perbaiki source atau muat ulang preview."}
+              </p>
+            )}
+            {!previewUrl && !pending && buildState === "idle" && (
+              <p className="coding-project-notice kataku-project-notice" role="status">
+                {sending
+                  ? "Agent sedang menyiapkan file proyek."
+                  : canBuild
+                    ? "Preview sedang disiapkan."
+                    : "Preview memerlukan index.html di folder utama."}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="kataku-project-file-view">
+            {!project.previewSupported && (
+              <p className="coding-project-notice kataku-project-notice">
+                {project.runtime
+                  ? "Runtime preview belum tersedia. Unduh ZIP dan buka README.md untuk menjalankan proyek."
+                  : "Jalankan proyek secara lokal dengan petunjuk di README.md."}
+              </p>
+            )}
+            {project.files.length ? (
+              <div className="coding-project-files kataku-project-files">
+                <nav className="coding-project-tree kataku-project-tree" aria-label="File proyek">
+                  <div className="kataku-project-section-label">File proyek</div>
+                  <p id="kataku-project-tree-help" className="visually-hidden">
+                    Gunakan tombol panah untuk berpindah. Panah kanan dan kiri membuka atau menutup folder.
+                    Enter memilih file.
+                  </p>
+                  <Tree nodes={tree} selected={displayPath} select={setSelected} />
+                </nav>
+                <section className="coding-project-source kataku-project-source" aria-label="Kode sumber">
+                  <div className="kataku-project-source-head">
+                    <p>{displayPath}</p>
+                    <span>Baca saja</span>
+                  </div>
+                  <div className="kataku-project-source-content">
+                    {content === undefined && !error ? (
+                      <p className="kataku-project-loading" role="status">Memuat file…</p>
+                    ) : error ? (
+                      <div className="kataku-project-loading" role="alert">
+                        <span>Isi file tidak tersedia.</span>
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => setFileAttempt((attempt) => attempt + 1)}
+                        >
+                          Coba lagi
+                        </button>
+                      </div>
+                    ) : highlighted !== null ? (
+                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
+                        <code>{highlighted}</code>
+                      </pre>
+                    ) : (
+                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
+                        <code>{content}</code>
+                      </pre>
+                    )}
+                  </div>
+                </section>
+              </div>
+            ) : (
+              <p className="coding-project-notice kataku-project-notice" role="status">
+                Belum ada file proyek.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </aside>
   );
 }

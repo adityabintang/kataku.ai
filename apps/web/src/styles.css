@@ -275,10 +275,18 @@ select {
   min-height: 44px;
   background: var(--color-surface);
   color: var(--color-ink);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-input);
   padding: 8px 12px;
   width: 100%;
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+  background: var(--color-surface-muted);
+  color: var(--color-ink-secondary);
+  cursor: not-allowed;
 }
 
 textarea {
@@ -2071,12 +2079,75 @@ button.auth-submit {
 /* Dashboard */
 .layout {
   display: grid;
-  grid-template-columns: 56px 248px minmax(0, 1fr);
+  grid-template-columns: 56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   margin: 0 auto;
   overflow-x: clip;
   background: var(--color-background);
+}
+
+.panel-resize-handle {
+  position: relative;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  min-width: 12px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-ink-tertiary);
+  box-shadow: none;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.panel-resize-handle::before {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 2px;
+  content: "";
+  background: transparent;
+  transform: translateX(-50%);
+}
+
+.panel-resize-handle svg {
+  position: relative;
+  z-index: 1;
+  padding: 3px 0;
+  width: 14px;
+  height: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-background);
+}
+
+.panel-resize-handle:hover::before,
+.panel-resize-handle:focus-visible::before,
+.panel-resize-handle.is-dragging::before {
+  background: var(--color-accent);
+}
+
+.panel-resize-handle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.layout[data-project-open="true"] {
+  grid-template-columns:
+    56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(280px, 1fr) 12px
+    minmax(320px, var(--project-panel-width, 420px));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.layout[data-project-open="true"] .coding-project-panel {
+  grid-column: 6;
+  width: auto !important;
+  max-width: none;
 }
 
 .coding-project-panel {
@@ -2097,8 +2168,7 @@ button.auth-submit {
   max-width: none;
 }
 
-.coding-project-toolbar,
-.coding-project-size {
+.coding-project-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2120,18 +2190,6 @@ button.auth-submit {
 .coding-project-toolbar button[aria-pressed="true"] {
   background: var(--color-accent-soft);
   color: var(--color-accent-text);
-}
-
-.coding-project-size {
-  gap: 8px;
-  color: var(--color-ink-secondary);
-  font-size: 13px;
-}
-
-.coding-project-size input {
-  width: min(180px, 50%);
-  padding: 0;
-  accent-color: var(--color-ink);
 }
 
 .coding-project-notice {
@@ -2215,12 +2273,22 @@ button.auth-submit {
 
 @media (min-width: 1101px) {
   .layout[data-project-open="true"] {
-    grid-template-columns: 56px 248px minmax(0, 1fr) auto;
-    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns:
+      56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(280px, 1fr) 12px
+      minmax(320px, var(--project-panel-width, 420px));
   }
 }
 
 @media (max-width: 1100px) {
+  .layout,
+  .layout[data-project-open="true"] {
+    grid-template-columns: 56px 248px minmax(0, 1fr);
+  }
+
+  .panel-resize-handle {
+    display: none;
+  }
+
   .layout[data-project-open="true"] .chat {
     display: none;
   }
@@ -2232,9 +2300,6 @@ button.auth-submit {
     max-width: none;
   }
 
-  .coding-project-size {
-    display: none;
-  }
 }
 
 @media (max-width: 760px) {
@@ -3900,11 +3965,11 @@ button.suggestion svg {
 }
 
 .settings {
-  background: var(--color-background);
-  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-l);
   padding: 16px;
-  box-shadow: var(--shadow-focus);
+  box-shadow: var(--shadow-raise);
   outline: none;
 }
 
@@ -3924,7 +3989,7 @@ button.suggestion svg {
   gap: 16px;
   margin: -16px 0 0;
   padding: 16px 4px 12px;
-  background: var(--color-background);
+  background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -4283,9 +4348,11 @@ button.suggestion svg {
   max-height: min(720px, calc(100dvh - 48px));
   overflow: auto;
   padding: 28px;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-l);
   background: var(--color-surface);
+  box-shadow: var(--shadow-raise);
+  overscroll-behavior: contain;
 }
 
 .dialog h3 {
@@ -4300,6 +4367,19 @@ button.suggestion svg {
   padding: 8px;
   font-size: 24px;
   line-height: 1;
+}
+
+.settings :is(input, textarea, select),
+.dialog :is(input, textarea, select),
+.artifact-dialog :is(input, textarea, select) {
+  border-color: var(--color-border-strong);
+  background-color: var(--color-surface);
+}
+
+.settings :is(input, textarea, select):focus-visible,
+.dialog :is(input, textarea, select):focus-visible,
+.artifact-dialog :is(input, textarea, select):focus-visible {
+  border-color: var(--color-accent-text);
 }
 
 .telegram-dialog {
@@ -4652,7 +4732,8 @@ button.suggestion svg {
     display: inline-flex;
   }
 
-  .layout {
+  .layout,
+  .layout[data-project-open="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     height: 100dvh;
