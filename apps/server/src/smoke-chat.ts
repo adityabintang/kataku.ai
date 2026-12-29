@@ -375,6 +375,22 @@ try {
 
   // Optional: set CHAT_SMOKE_BROWSER to a Chromium path after building apps/web.
   if (process.env.CHAT_SMOKE_BROWSER) {
+    const projectConversation = await fresh("Proyek resize");
+    await chat({ mode: "plan", conversationId: projectConversation, content: "Proyek resize" });
+    await sql`
+      INSERT INTO coding_projects (conversation_id, organization_id, user_id, stack, files)
+      VALUES (
+        ${projectConversation},
+        ${org!.id},
+        ${user!.id},
+        ${sql.json({ profile: "html", label: "HTML / CSS / JavaScript" })},
+        ${sql.json({
+          "index.html": "<!DOCTYPE html>\n<html lang=\"id\">\n<head><title>Contoh</title></head>\n<body><h1>Halo</h1></body>\n</html>\n",
+          "README.md": "# Contoh",
+          "src/script.js": "console.log(1)",
+          "styles.css": "body { margin: 0; }",
+        })}
+      )`;
     for (const prompt of ["Klarifikasi UI", "Klarifikasi UI custom", "Lewati"]) {
       const conversationId = await fresh(prompt);
       const result = await chat({ mode: "agent", conversationId, content: prompt });

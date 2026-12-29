@@ -146,9 +146,10 @@ export async function smokeClarificationBrowser(
 
     const sidebar = await evaluate("getComputedStyle(document.querySelector('#workspace-sidebar')).display");
     assert.notEqual(sidebar, "none", "left sidebar starts open");
-    await click('[aria-controls="workspace-sidebar"]');
+    await click(".workspace-collapse");
     await expect("getComputedStyle(document.querySelector('#workspace-sidebar')).display === 'none'", "close left sidebar");
-    await click('[aria-controls="workspace-sidebar"]');
+    assert.equal(await evaluate("!!document.querySelector('.rail-sidebar-toggle')"), true);
+    await click(".rail-sidebar-toggle");
     await expect("getComputedStyle(document.querySelector('#workspace-sidebar')).display !== 'none'", "reopen left sidebar");
 
     await startClarification("Klarifikasi UI custom");
@@ -174,9 +175,74 @@ export async function smokeClarificationBrowser(
       "skip a clarification on mobile",
     );
     await expect(
-      "getComputedStyle(document.querySelector('[aria-controls=\"workspace-sidebar\"]')).display === 'none'",
-      "hide desktop sidebar control on mobile",
+      "getComputedStyle(document.querySelector('.rail')).display === 'none' && getComputedStyle(document.querySelector('.sidebar')).display === 'none'",
+      "use mobile navigation instead of desktop sidebar controls",
     );
+
+    await call("Emulation.setDeviceMetricsOverride", { width: 1024, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate("window.dispatchEvent(new Event('resize')); true");
+    await expect(
+      "[...document.querySelectorAll('button.conv-item .conv-title')].some((item) => item.textContent.trim() === 'Proyek resize')",
+      "project conversation",
+    );
+    await evaluate(`(() => {
+      [...document.querySelectorAll('button.conv-item')].find((button) =>
+        button.querySelector('.conv-title')?.textContent.trim() === 'Proyek resize'
+      )?.click();
+    })()`);
+    await expect(
+      "[...document.querySelectorAll('.chat-actions button')].some((button) => button.textContent.trim() === 'Proyek')",
+      "open the project panel",
+    );
+    await click(".chat-actions button:not(.icon-button)");
+    await expect("!!document.querySelector('#coding-project-panel')", "project panel");
+    await expect("!!document.querySelector('.panel-resize-handle.is-right')", "right resize handle");
+
+    const panelWidths = async () => await evaluate(`(() => {
+      const panel = document.querySelector('#coding-project-panel');
+      const chat = document.querySelector('.chat');
+      const handle = document.querySelector('.panel-resize-handle.is-right');
+      return {
+        panel: panel ? Math.round(panel.getBoundingClientRect().width) : 0,
+        chat: chat ? Math.round(chat.getBoundingClientRect().width) : 0,
+        max: handle ? Number(handle.getAttribute('aria-valuemax')) : 0,
+        viewport: document.documentElement.clientWidth,
+        content: document.documentElement.scrollWidth,
+        handleDisplay: handle ? getComputedStyle(handle).display : "missing",
+      };
+    })()`);
+
+    await evaluate("document.querySelector('.panel-resize-handle.is-right').focus(); true");
+    await press("End", 35);
+    await expect(
+      "Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuenow')) === Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuemax'))",
+      "expand project panel to the available width at 1024px",
+    );
+    let widths = await panelWidths();
+    assert.ok(widths.panel + 8 <= widths.max + 1, JSON.stringify(widths));
+    assert.ok(widths.chat >= 250 && widths.content <= widths.viewport, JSON.stringify(widths));
+
+    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate("window.dispatchEvent(new Event('resize')); true");
+    await evaluate("document.querySelector('.panel-resize-handle.is-right').focus(); true");
+    await press("End", 35);
+    await expect(
+      "Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuenow')) === Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuemax'))",
+      "expand project panel to all remaining desktop space",
+    );
+    widths = await panelWidths();
+    assert.ok(widths.max > widths.viewport * 0.4, JSON.stringify(widths));
+    assert.ok(widths.panel + 8 <= widths.max + 1, JSON.stringify(widths));
+    assert.ok(widths.chat >= 250 && widths.content <= widths.viewport, JSON.stringify(widths));
+
+    await call("Emulation.setDeviceMetricsOverride", { width: 900, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate("window.dispatchEvent(new Event('resize')); true");
+    await expect(
+      "getComputedStyle(document.querySelector('.chat')).display === 'none' && getComputedStyle(document.querySelector('.panel-resize-handle.is-right')).display === 'none'",
+      "project-focused layout at 900px",
+    );
+    widths = await panelWidths();
+    assert.ok(widths.content <= widths.viewport && widths.panel > 600, JSON.stringify(widths));
 
     console.log("Clarification browser smoke passed on desktop and 360 px");
   } catch (error) {

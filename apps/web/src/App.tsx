@@ -1299,7 +1299,7 @@ function Dashboard({
   );
   const maxProjectPanelWidth = Math.max(
     320,
-    viewportWidth - 56 - (sidebarOpen ? sidebarWidth + 12 : 0) - 280 - 12 - 8,
+    viewportWidth - 56 - (sidebarOpen ? sidebarWidth + 24 : 0) - 280 - 24 - 8,
   );
   const visibleProjectPanelWidth = Math.min(projectPanelWidth, maxProjectPanelWidth);
   const sidebarVisible = viewportWidth <= 760 ? mobileTab === "agents" : sidebarOpen;
@@ -1372,6 +1372,19 @@ function Dashboard({
             {agent?.id === a.id && <span className="rail-dot" aria-hidden="true" />}
           </button>
         ))}
+        {!sidebarVisible && (
+          <button
+            type="button"
+            className="rail-sidebar-toggle"
+            aria-controls="workspace-sidebar"
+            aria-expanded={false}
+            aria-label="Tampilkan sidebar"
+            title="Tampilkan sidebar"
+            onClick={toggleSidebar}
+          >
+            <PanelLeft size={18} aria-hidden="true" />
+          </button>
+        )}
         <span className="rail-divider" aria-hidden="true" />
         <a className="rail-add" href="#agent-baru" aria-label="Buat agent baru">
           <span aria-hidden="true">+</span>
@@ -1394,6 +1407,18 @@ function Dashboard({
             onClick={() => openSettings()}
           >
             <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="workspace-collapse"
+            aria-controls="workspace-sidebar"
+            aria-expanded={sidebarVisible}
+            aria-label="Tutup sidebar"
+            title="Tutup sidebar"
+            onClick={toggleSidebar}
+          >
+            <PanelLeft size={16} aria-hidden="true" />
+            <span>Tutup</span>
           </button>
         </div>
         <button
@@ -1767,17 +1792,6 @@ function Dashboard({
             <span>{project ? project.stack.label : standaloneId ? "Proyek standalone" : "Percakapan yang sama di dashboard dan Telegram"}</span>
           </p>
           <div className="chat-actions">
-            <button
-              type="button"
-              className="icon-button"
-              aria-controls="workspace-sidebar"
-              aria-expanded={sidebarVisible}
-              aria-label={sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
-              title={sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
-              onClick={toggleSidebar}
-            >
-              <PanelLeft size={18} aria-hidden="true" />
-            </button>
             {!project&&hasPatch&&!standaloneId&&(!previewEvent||previewEvent.payload.message)&&<button className="ghost small" disabled={recovering} onClick={recoverPreview}>{recovering?"Memulihkan…":"Pulihkan preview"}</button>}
             {project && (
               <button ref={projectButton} type="button" className="ghost small"
