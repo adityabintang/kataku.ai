@@ -1,1 +1,2 @@
 - [Testing chat without provider keys](local-chat-testing.md) — throwaway Postgres plus a scripted OpenAI-compatible server via custom base URL; test both agent paths
+- [Workspace panel UX](workspace-panel-ux.md) — keep the left sidebar's open/close trigger obvious and let the right project panel use all available width without a fixed cap

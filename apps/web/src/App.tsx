@@ -1352,6 +1352,19 @@ function Dashboard({
         <span className="rail-logo" aria-hidden="true">
           <LogoMark focusable="false" />
         </span>
+        {!sidebarVisible && (
+          <button
+            type="button"
+            className="rail-sidebar-toggle"
+            aria-controls="workspace-sidebar"
+            aria-expanded={false}
+            aria-label="Tampilkan sidebar"
+            title="Tampilkan sidebar"
+            onClick={toggleSidebar}
+          >
+            <PanelLeft size={18} aria-hidden="true" />
+          </button>
+        )}
         <span className="rail-divider" aria-hidden="true" />
         {agents.map((a, i) => (
           <button
@@ -1372,19 +1385,6 @@ function Dashboard({
             {agent?.id === a.id && <span className="rail-dot" aria-hidden="true" />}
           </button>
         ))}
-        {!sidebarVisible && (
-          <button
-            type="button"
-            className="rail-sidebar-toggle"
-            aria-controls="workspace-sidebar"
-            aria-expanded={false}
-            aria-label="Tampilkan sidebar"
-            title="Tampilkan sidebar"
-            onClick={toggleSidebar}
-          >
-            <PanelLeft size={18} aria-hidden="true" />
-          </button>
-        )}
         <span className="rail-divider" aria-hidden="true" />
         <a className="rail-add" href="#agent-baru" aria-label="Buat agent baru">
           <span aria-hidden="true">+</span>

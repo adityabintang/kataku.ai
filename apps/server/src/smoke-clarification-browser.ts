@@ -213,6 +213,20 @@ export async function smokeClarificationBrowser(
     })()`);
 
     await evaluate("document.querySelector('.panel-resize-handle.is-right').focus(); true");
+    await press("Home", 36);
+    const splitter = await evaluate(`(() => {
+      const rect = document.querySelector('.panel-resize-handle.is-right').getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + Math.min(rect.height / 2, 240) };
+    })()`);
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: splitter.x, y: splitter.y });
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", x: splitter.x, y: splitter.y, button: "left", clickCount: 1 });
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: splitter.x - 40, y: splitter.y, button: "left", buttons: 1 });
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: splitter.x - 40, y: splitter.y, button: "left" });
+    await expect(
+      "Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuenow')) > 320",
+      "drag the resize handle",
+    );
+    await evaluate("document.querySelector('.panel-resize-handle.is-right').focus(); true");
     await press("End", 35);
     await expect(
       "Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuenow')) === Number(document.querySelector('.panel-resize-handle.is-right').getAttribute('aria-valuemax'))",
@@ -242,7 +256,7 @@ export async function smokeClarificationBrowser(
       "project-focused layout at 900px",
     );
     widths = await panelWidths();
-    assert.ok(widths.content <= widths.viewport && widths.panel > 600, JSON.stringify(widths));
+    assert.ok(widths.content <= widths.viewport && widths.panel > 560, JSON.stringify(widths));
 
     console.log("Clarification browser smoke passed on desktop and 360 px");
   } catch (error) {

@@ -2097,7 +2097,7 @@ button.auth-submit {
   padding: 0;
   border: 0;
   border-radius: 0;
-  background: var(--color-border-strong);
+  background: transparent;
   color: var(--color-ink-tertiary);
   box-shadow: none;
   cursor: col-resize;
@@ -2111,7 +2111,7 @@ button.auth-submit {
   left: 50%;
   width: 2px;
   content: "";
-  background: transparent;
+  background: var(--color-border-strong);
   transform: translateX(-50%);
 }
 
