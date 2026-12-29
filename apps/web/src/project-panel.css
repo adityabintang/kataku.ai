@@ -225,6 +225,44 @@
   text-transform: uppercase;
 }
 
+.kataku-project-search {
+  position: sticky;
+  z-index: 1;
+  top: 35px;
+  display: block;
+  padding: 10px 10px 4px;
+  background: var(--color-background);
+}
+
+.kataku-project-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-input);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: 12px/1.4 var(--font-primary);
+}
+
+.kataku-project-search input::placeholder {
+  color: var(--color-ink-tertiary);
+}
+
+.kataku-project-search input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.kataku-project-search-empty {
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .kataku-project-tree-root,
 .kataku-project-tree-root ul[role="group"] {
   margin: 0;
@@ -241,7 +279,7 @@
 .coding-project-tree .kataku-project-tree-item {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -466,6 +504,10 @@
   }
 
   .coding-project-tree .kataku-project-tree-item {
+    min-height: 44px;
+  }
+
+  .kataku-project-search input {
     min-height: 44px;
   }
 }

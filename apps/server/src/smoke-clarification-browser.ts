@@ -124,7 +124,6 @@ export async function smokeClarificationBrowser(
       );
     };
     debug = () => evaluate("({page: location.href, text: document.body.innerText.slice(-1300)})");
-
     await call("Network.setCookie", { name: "kataku_session", value: "owner", url });
     await call("Page.addScriptToEvaluateOnNewDocument", {
       source: `localStorage.setItem('kataku_org', ${JSON.stringify(orgId)});`,
@@ -137,7 +136,27 @@ export async function smokeClarificationBrowser(
     assert.equal(await evaluate("document.querySelectorAll('.kataku-clarification-option input').length"), 3);
     assert.equal(await evaluate("document.querySelector('.kataku-clarification').innerText.includes('Buka lewat browser.')"), true);
     await click(".kataku-clarification-option input[type='radio']");
-    assert.equal(await evaluate("document.querySelector('.kataku-clarification-option input').checked"), true);
+    await expect("document.querySelector('.kataku-clarification-option input').checked", "select a radio answer");
+    await click(".kataku-clarification-background-toggle input");
+    await expect(
+      "!!document.querySelector('.kataku-clarification-background-status')",
+      "move a waiting question to the background",
+    );
+    await startClarification("Klarifikasi UI custom");
+    await startClarification("Klarifikasi UI");
+    await expect(
+      "!!document.querySelector('.kataku-clarification-background-status')",
+      "restore background waiting after changing conversations",
+    );
+    await click(".kataku-clarification-background-toggle input");
+    await expect(
+      "!document.querySelector('.kataku-clarification-background-status')",
+      "return to the answer form",
+    );
+    await expect(
+      "document.querySelector('.kataku-clarification-option input').checked",
+      "restore the selected answer",
+    );
     await click(".kataku-clarification-actions button[type='submit']");
     await expect(
       "document.body.innerText.includes('Pilihan diterima: Web.') && !document.querySelector('.kataku-clarification')",
@@ -197,6 +216,46 @@ export async function smokeClarificationBrowser(
     await click(".chat-actions button:not(.icon-button)");
     await expect("!!document.querySelector('#coding-project-panel')", "project panel");
     await expect("!!document.querySelector('.panel-resize-handle.is-right')", "right resize handle");
+
+    await evaluate("document.querySelector('.kataku-project-search input').focus(); true");
+    await type("script.js");
+    await expect(
+      "!!document.querySelector('[data-tree-path=\"src\"]') && !!document.querySelector('[data-tree-path=\"src/script.js\"]') && !document.querySelector('[data-tree-path=\"README.md\"]')",
+      "filter the nested project file tree",
+    );
+    await click('[data-tree-path="src/script.js"]');
+    await expect(
+      "document.querySelector('.kataku-project-source-head p')?.textContent.trim() === 'src/script.js'",
+      "open a file from search results",
+    );
+    await evaluate("document.querySelector('.kataku-project-search input').focus(); document.querySelector('.kataku-project-search input').select(); true");
+    await type("no-such-file");
+    await expect(
+      "document.querySelector('.kataku-project-search-empty')?.textContent.includes('Tidak ada file')",
+      "show an empty file-search state",
+    );
+    await evaluate("document.querySelector('.kataku-project-search input').focus(); document.querySelector('.kataku-project-search input').select(); true");
+    await press("Backspace", 8);
+    await expect("!!document.querySelector('[data-tree-path=\"README.md\"]')", "restore files after clearing search");
+    await evaluate("document.querySelector('.kataku-project-search input').blur(); true");
+
+    await click('button[aria-label="Layar penuh"]');
+    await expect(
+      "!!document.fullscreenElement || document.querySelector('.kataku-project-panel.is-fallback-fullscreen') !== null",
+      "enter fullscreen file view",
+    );
+    const fullscreenLayout = await evaluate(`(() => {
+      const tree = document.querySelector('.kataku-project-tree').getBoundingClientRect();
+      const source = document.querySelector('.kataku-project-source').getBoundingClientRect();
+      return { treeRight: tree.right, sourceLeft: source.left, treeHeight: tree.height, sourceHeight: source.height };
+    })()`);
+    assert.ok(fullscreenLayout.treeRight <= fullscreenLayout.sourceLeft + 1, JSON.stringify(fullscreenLayout));
+    assert.ok(fullscreenLayout.treeHeight > 500 && fullscreenLayout.sourceHeight > 500, JSON.stringify(fullscreenLayout));
+    await click('button[aria-label="Keluar dari layar penuh"]');
+    await expect(
+      "!document.fullscreenElement && !document.querySelector('.kataku-project-panel.is-fallback-fullscreen')",
+      "exit fullscreen file view",
+    );
 
     const panelWidths = async () => await evaluate(`(() => {
       const panel = document.querySelector('#coding-project-panel');

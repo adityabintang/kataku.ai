@@ -65,10 +65,12 @@ function Tree({
   nodes,
   selected,
   select,
+  search,
 }: {
   nodes: Map<string, FileNode>;
   selected: string;
   select: (path: string) => void;
+  search: string;
 }) {
   const treeRef = useRef<HTMLUListElement>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => {
@@ -85,6 +87,47 @@ function Tree({
     return paths;
   });
   const [focusedPath, setFocusedPath] = useState("");
+  const normalizedSearch = search.trim().toLocaleLowerCase();
+  const filteredNodes = useMemo(() => {
+    if (!normalizedSearch) return nodes;
+    const filter = (branch: Map<string, FileNode>): Map<string, FileNode> => {
+      const result = new Map<string, FileNode>();
+      for (const node of branch.values()) {
+        if (!node.children) {
+          if (`${node.path} ${node.label}`.toLocaleLowerCase().includes(normalizedSearch)) {
+            result.set(node.label, node);
+          }
+          continue;
+        }
+        const children = filter(node.children);
+        if (children.size) {
+          result.set(node.label, { ...node, children });
+        } else if (`${node.path} ${node.label}`.toLocaleLowerCase().includes(normalizedSearch)) {
+          result.set(node.label, node);
+        }
+      }
+      return result;
+    };
+    return filter(nodes);
+  }, [nodes, normalizedSearch]);
+  const searchExpanded = useMemo(() => {
+    const paths = new Set<string>();
+    const visit = (branch: Map<string, FileNode>) => {
+      for (const node of branch.values()) {
+        if (node.children) {
+          paths.add(node.path);
+          visit(node.children);
+        }
+      }
+    };
+    if (normalizedSearch) visit(filteredNodes);
+    return paths;
+  }, [filteredNodes, normalizedSearch]);
+  useEffect(() => {
+    if (!normalizedSearch) return;
+    setExpanded((current) => new Set([...current, ...searchExpanded]));
+  }, [normalizedSearch, searchExpanded]);
+  const openPaths = expanded;
   const visibleNodes = useMemo(() => {
     const map = new Map<string, FileNode>();
     const visit = (branch: Map<string, FileNode>) => {
@@ -93,9 +136,9 @@ function Tree({
         if (node.children) visit(node.children);
       }
     };
-    visit(nodes);
+    visit(filteredNodes);
     return map;
-  }, [nodes]);
+  }, [filteredNodes]);
   const visiblePaths = useMemo(() => {
     const paths: string[] = [];
     const visit = (branch: Map<string, FileNode>) => {
@@ -106,13 +149,17 @@ function Tree({
       );
       for (const node of sorted) {
         paths.push(node.path);
-        if (node.children && expanded.has(node.path)) visit(node.children);
+        if (node.children && openPaths.has(node.path)) visit(node.children);
       }
     };
-    visit(nodes);
+    visit(filteredNodes);
     return paths;
-  }, [expanded, nodes]);
-  const tabStop = focusedPath || (visiblePaths.includes(selected) ? selected : visiblePaths[0] ?? "");
+  }, [filteredNodes, openPaths]);
+  const tabStop = visiblePaths.includes(focusedPath)
+    ? focusedPath
+    : visiblePaths.includes(selected)
+      ? selected
+      : visiblePaths[0] ?? "";
 
   useEffect(() => {
     if (!focusedPath) return;
@@ -148,10 +195,10 @@ function Tree({
     else if (event.key === "End") focus(visiblePaths.at(-1));
     else if (event.key === "ArrowRight" && node?.children) {
       event.preventDefault();
-      if (!expanded.has(path)) toggle(path);
+      if (!openPaths.has(path)) toggle(path);
       else focus(visiblePaths[index + 1]);
     } else if (event.key === "ArrowLeft") {
-      if (node?.children && expanded.has(path)) {
+      if (node?.children && openPaths.has(path)) {
         event.preventDefault();
         toggle(path);
       } else {
@@ -171,7 +218,7 @@ function Tree({
     );
     return sorted.map((node, index) => {
       const isDirectory = Boolean(node.children);
-      const open = expanded.has(node.path);
+      const open = openPaths.has(node.path);
       return (
         <li key={node.path} role="none">
           <button
@@ -215,7 +262,7 @@ function Tree({
       aria-describedby="kataku-project-tree-help"
       onKeyDown={onTreeKeyDown}
     >
-      {render(nodes, 1)}
+      {render(filteredNodes, 1)}
     </ul>
   );
 }
@@ -272,6 +319,7 @@ export default function ProjectPanel({
 }) {
   const [tab, setTab] = useState<"preview" | "files" | "changes">("preview");
   const [selected, setSelected] = useState("");
+  const [fileSearch, setFileSearch] = useState("");
   const [source, setSource] = useState<{ path: string; content: string; revision: number } | null>(
     null,
   );
@@ -582,11 +630,26 @@ export default function ProjectPanel({
               <div className="coding-project-files kataku-project-files">
                 <nav className="coding-project-tree kataku-project-tree" aria-label="File proyek">
                   <div className="kataku-project-section-label">File proyek</div>
+                  <label className="kataku-project-search">
+                    <span className="visually-hidden">Cari file proyek</span>
+                    <input
+                      type="search"
+                      value={fileSearch}
+                      onChange={(event) => setFileSearch(event.currentTarget.value)}
+                      placeholder="Cari file"
+                    />
+                  </label>
                   <p id="kataku-project-tree-help" className="visually-hidden">
                     Gunakan tombol panah untuk berpindah. Panah kanan dan kiri membuka atau menutup folder.
                     Enter memilih file.
                   </p>
-                  <Tree nodes={tree} selected={displayPath} select={setSelected} />
+                  {fileSearch.trim() && ![...project.files].some((path) =>
+                    path.toLocaleLowerCase().includes(fileSearch.trim().toLocaleLowerCase()),
+                  ) ? (
+                    <p className="kataku-project-search-empty" role="status">Tidak ada file yang cocok.</p>
+                  ) : (
+                    <Tree nodes={tree} selected={displayPath} select={setSelected} search={fileSearch} />
+                  )}
                 </nav>
                 <section className="coding-project-source kataku-project-source" aria-label="Kode sumber">
                   <div className="kataku-project-source-head">
