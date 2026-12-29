@@ -5,6 +5,7 @@ import { groupTranscript } from "../chatTranscript";
 import { ApprovalDiff, type LiveEvent } from "../CodingLive";
 import { Confirmation, Terminal } from "./activity";
 import { Attachment } from "./composer";
+import ClarificationCard from "./ClarificationCard";
 import { parseUserMessage, replaceUserText } from "./message-text";
 import { Artifact } from "./outputs";
 import { CopyButton, Markdown, Trace } from "./primitives";
@@ -50,6 +51,8 @@ export type ThreadProps = {
   continuation: { count: number; messageId: string } | null;
   onDecide: (approval: Approval, decision: "approved" | "rejected") => void;
   onResume: (run: CodingRun) => void;
+  onAnswerClarification: (run: CodingRun, answer: string) => void;
+  onSkipClarification: (run: CodingRun) => void;
   onStopCommand: (approvalId: string) => void;
   onOpenArtifact: (artifact: ArtifactData) => void;
   onRetry: (messageId: string) => void;
@@ -192,16 +195,33 @@ export default function ChatThread(props: ThreadProps) {
     const executing = own.find((item) => item.status === "approved" || item.id === props.decidingId);
     const view = buildRunView(executing ? { ...run, status: "running" } : run, live, approvals);
     const command = executing?.toolName === "command_run" ? executing.id : null;
+    const clarification = view.clarificationEvent?.clarification;
+    const pendingClarification = run.status === "waiting_input" && clarification?.status === "pending";
+    const skippedClarification = run.status === "cancelled" && clarification?.status === "skipped";
     return {
       activity: (
-        <RunActivity
-          run={run}
-          view={view}
-          busy={props.runActionId === run.id}
-          onResume={() => props.onResume(run)}
-          onStopCommand={command ? () => props.onStopCommand(command) : undefined}
-        />
+        <>
+          <RunActivity
+            run={run}
+            view={view}
+            busy={props.runActionId === run.id}
+            onResume={() => props.onResume(run)}
+            onStopCommand={command ? () => props.onStopCommand(command) : undefined}
+          />
+          {(pendingClarification || skippedClarification) && clarification && (
+            <ClarificationCard
+              question={clarification.question}
+              options={clarification.options}
+              allowCustom={clarification.allowCustom}
+              status={clarification.status}
+              disabled={props.runActionId === run.id}
+              onSubmit={(answer) => props.onAnswerClarification(run, answer)}
+              onSkip={() => props.onSkipClarification(run)}
+            />
+          )}
+        </>
       ),
+      hideAssistantText: Boolean(pendingClarification || skippedClarification),
       approvals: own.map((approval) => confirmation(approval, approval.status === "pending" || !view.changes.length)),
       results: <RunResults run={run} view={view} agentName={agent.name} />,
     };
@@ -268,9 +288,11 @@ export default function ChatThread(props: ThreadProps) {
                             {part.approvals}
                           </div>
                         ))}
-                        <div className="msg assistant">
-                          <Markdown text={message.content} />
-                        </div>
+                        {!parts.some((part) => part.hideAssistantText) && (
+                          <div className="msg assistant">
+                            <Markdown text={message.content} />
+                          </div>
+                        )}
                         {parts.map((part) => (
                           <div key={part.id} className="ai-run">{part.results}</div>
                         ))}

@@ -5,7 +5,7 @@ import { streamSSE } from "hono/streaming";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
-import { ActiveRunConflictError, enqueuePersistentRun, resumeRun, requestStop } from "./agent-runtime/queue";
+import { ActiveRunConflictError, enqueuePersistentRun, resumeRun, requestStop, skipClarification } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
 import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
@@ -27,7 +27,7 @@ import { projectRoutes } from "./coding/project-routes";
 import { config, smtpEnabled } from "./config";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
 import { sql } from "./db";
-import { chatWithAgent, isRunning, mapAgent, mapMessage, stopRun } from "./engine";
+import { chatWithAgent, isRunning, mapAgent, mapMessage, stopRun, type ChatContinuation } from "./engine";
 import { contextWindowFor, supportedReasoningEfforts, type ReasoningEffort } from "./llm";
 import { normalizeMarkdownAnswer } from "./markdown";
 import { sendMail } from "./mailer";
@@ -1226,7 +1226,7 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
       checkpointVersion: Number(r.checkpoint_version ?? 0),
       compactionCount: r.compaction_count,
       recoveryCount: r.recovery_count,
-      canResume: Number(r.checkpoint_version ?? 0) > 0 && ["failed", "paused", "waiting_input"].includes(r.status),
+      canResume: Number(r.checkpoint_version ?? 0) > 0 && ["failed", "paused"].includes(r.status),
     })),
   });
 });
@@ -1315,8 +1315,18 @@ app.get("/api/coding-runs/:id", requireAuth, requireOrg, async (c) => {
   const row = rows[0];
   return c.json({
     ...row,
-    canResume: row.checkpoint_version > 0 && ["failed", "paused", "waiting_input"].includes(row.status),
+    canResume: row.checkpoint_version > 0 && ["failed", "paused"].includes(row.status),
   });
+});
+
+app.post("/api/coding-runs/:id/skip-clarification", requireAuth, requireOrg, async (c) => {
+  const skipped = await skipClarification({
+    organizationId: c.get("orgId"),
+    userId: c.get("user").id,
+    runId: c.req.param("id")!,
+  });
+  if (!skipped) return c.json({ error: "Pertanyaan ini sudah tidak menunggu jawaban." }, 409);
+  return c.json({ ok: true, status: "cancelled" });
 });
 
 app.post("/api/coding-runs/:id/resume", requireAuth, requireOrg, async (c) => {
@@ -1325,6 +1335,83 @@ app.post("/api/coding-runs/:id/resume", requireAuth, requireOrg, async (c) => {
     await c.req.json().catch(() => ({})),
   );
   if (!body) return bad(c);
+  const runs = await sql<any[]>`
+    SELECT id, agent_id, conversation_id, status, continuation
+    FROM coding_runs
+    WHERE id=${c.req.param("id")!}
+      AND organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+    LIMIT 1`;
+  const run = runs[0];
+  if (!run) return c.json({ error: "Coding run not found" }, 404);
+
+  if (run.status === "waiting_input" && !agentRuntimeConfig.enabled) {
+    if (!body.instruction?.trim()) return c.json({ error: "Pilih atau tulis jawaban sebelum melanjutkan." }, 400);
+    const encrypted = run.continuation?.encrypted;
+    if (typeof encrypted !== "string") return c.json({ error: "Data lanjutan run tidak tersedia." }, 409);
+    let continuation: ChatContinuation;
+    try {
+      continuation = JSON.parse(decryptSecret(encrypted)) as ChatContinuation;
+    } catch {
+      return c.json({ error: "Data lanjutan run tidak dapat dibaca." }, 409);
+    }
+    if (!Array.isArray(continuation.messages) || !continuation.model) {
+      return c.json({ error: "Data lanjutan run tidak lengkap." }, 409);
+    }
+    const agent = await getOwnedAgent(c.get("user").id, c.get("orgId"), run.agent_id);
+    if (!agent) return c.json({ error: "Agent tidak ditemukan." }, 404);
+    const references = await loadArtifactReferences(
+      { orgId: c.get("orgId"), userId: c.get("user").id },
+      continuation.documentBases ?? [],
+    );
+    const resumed = await resumeRun({
+      organizationId: c.get("orgId"),
+      userId: c.get("user").id,
+      runId: run.id,
+      instruction: body.instruction,
+    });
+    if (!resumed) return c.json({ error: "Run tidak dapat dilanjutkan dari checkpoint." }, 409);
+    const checkpoints = await sql<any[]>`
+      SELECT encrypted_state
+      FROM agent_checkpoints
+      WHERE run_id=${run.id}
+      ORDER BY version DESC
+      LIMIT 1`;
+    if (!checkpoints[0]) return c.json({ error: "Checkpoint jawaban tidak ditemukan." }, 409);
+    const checkpoint = JSON.parse(decryptSecret(checkpoints[0].encrypted_state)) as {
+      messages?: ChatContinuation["messages"];
+    };
+    if (!Array.isArray(checkpoint.messages)) return c.json({ error: "Checkpoint jawaban tidak lengkap." }, 409);
+    const started = await sql<any[]>`
+      UPDATE coding_runs
+      SET status='running', updated_at=now()
+      WHERE id=${run.id}
+        AND organization_id=${c.get("orgId")}
+        AND user_id=${c.get("user").id}
+        AND status='queued'
+      RETURNING id`;
+    if (!started[0]) return c.json({ error: "Run sudah mulai diproses." }, 409);
+    void chatWithAgent({
+      orgId: c.get("orgId"),
+      userId: c.get("user").id,
+      agent,
+      content: body.instruction,
+      source: "dashboard",
+      conversationId: run.conversation_id,
+      resume: { ...continuation, messages: checkpoint.messages },
+      existingRunId: run.id,
+      skipUserMessage: true,
+      references,
+    }).catch(async (error) => {
+      console.error("Klarifikasi gagal dilanjutkan:", error);
+      await sql`
+        UPDATE coding_runs
+        SET status='failed', error='Run gagal dilanjutkan.', completed_at=now(), updated_at=now()
+        WHERE id=${run.id} AND status='running'`;
+    });
+    return c.json({ ok: true, status: "running" }, 202);
+  }
+
   const resumed = await resumeRun({
     organizationId: c.get("orgId"),
     userId: c.get("user").id,

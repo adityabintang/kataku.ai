@@ -15,6 +15,64 @@ function provider(results: LLMResult[]): LLMProvider {
 }
 
 describe("coding agent loop", () => {
+  test("records structured clarification and stops until the user answers", async () => {
+    const events: import("@kataku/shared-types").RunEvent[] = [];
+    const result = await runCodingAgentLoop({
+      messages: [{ role: "user", content: "Build the project." }],
+      tools: [],
+      provider: provider([{
+        content: "",
+        toolCalls: [{
+          id: "clarify-1",
+          name: "ask_clarification",
+          arguments: {
+            question: "Which platform?",
+            options: [
+              { label: "Web", description: "Build a browser-based app." },
+              { label: "Mobile", description: "Build an iOS and Android app." },
+            ],
+            allowCustom: true,
+          },
+        }],
+      }]),
+      apiKey: "test",
+      model: "test-model",
+      maxRounds: 3,
+      clarificationToolName: "ask_clarification",
+      runTool: async () => JSON.stringify({
+        ok: false,
+        error: {
+          code: "clarification_required",
+          message: "Which platform?",
+          clarification: {
+            question: "Which platform?",
+            options: [
+              { label: "Web", description: "Build a browser-based app." },
+              { label: "Mobile", description: "Build an iOS and Android app." },
+            ],
+            allowCustom: true,
+          },
+        },
+      }),
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.status).toBe("waiting_input");
+    expect(result.content).toBe("Which platform?");
+    expect(events.find((event) => event.type === "clarification")).toMatchObject({
+      toolCallId: "clarify-1",
+      clarification: {
+        question: "Which platform?",
+        options: [
+          { label: "Web", description: "Build a browser-based app." },
+          { label: "Mobile", description: "Build an iOS and Android app." },
+        ],
+        allowCustom: true,
+        status: "pending",
+      },
+    });
+  });
+
   test("runs tools, records approval state, and completes", async () => {
     const events: string[] = [];
     const messages: LLMMessage[] = [{ role: "user", content: "Fix the bug." }];

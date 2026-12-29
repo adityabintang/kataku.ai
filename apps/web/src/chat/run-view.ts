@@ -81,6 +81,7 @@ export type ReasoningView = {
 export type RunView = {
   items: (StepView | ReasoningView)[];
   steps: StepView[];
+  clarificationEvent?: RunEvent;
   plan?: Plan;
   todos?: Todo[];
   subagents: Record<string, Subagent>;
@@ -113,6 +114,7 @@ function eventKey(event: RunEvent): string | null {
       return `reasoning:${event.at}`;
     case "plan":
     case "queue":
+    case "clarification":
     case "usage":
     case "failed":
       return event.type;
@@ -174,6 +176,7 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
   const subagents: Record<string, Subagent> = {};
   let plan: Plan | undefined;
   let todos: Todo[] | undefined;
+  let clarificationEvent: RunEvent | undefined;
   let failure: RunView["failure"];
   for (const [key, event] of events) {
     if (event.type === "tool_started" || event.type === "tool_finished") {
@@ -188,6 +191,7 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
       subagents[event.toolCallId ?? event.subagent.id] = event.subagent;
     } else if (event.type === "plan") plan = event.plan;
     else if (event.type === "queue") todos = event.todos;
+    else if (event.type === "clarification") clarificationEvent = event;
     else if (event.type === "failed") failure = { message: event.error ?? "Gagal", stack: event.stack };
   }
 
@@ -247,6 +251,7 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
   return {
     items,
     steps: steps.sort((a, b) => (a.at < b.at ? -1 : 1)),
+    clarificationEvent,
     plan,
     todos,
     subagents,

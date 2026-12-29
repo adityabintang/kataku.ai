@@ -77,6 +77,7 @@ try {
   const call = (name: string, args: Record<string, unknown>) => ({ id: randomUUID(), name, arguments: args });
   let lastSeen: string[] = [];
   let answers = 0;
+  let clarificationCalls = 0;
   registry.register("openai", {
     chat: async (messages, tools, _key, _model, _url, options) => {
       const system = messages[0]!.content;
@@ -87,6 +88,29 @@ try {
         return { content: "", toolCalls: [call("web_search", { query: "panduan" })] };
       }
       lastSeen = messages.filter((message) => message.role !== "system").map((message) => message.content);
+      if ([
+        "Klarifikasi langsung",
+        "Klarifikasi persisten",
+        "Klarifikasi UI",
+        "Klarifikasi UI custom",
+        "Lewati",
+      ].includes(userText)) {
+        clarificationCalls++;
+        return {
+          content: "",
+          toolCalls: [call("ask_clarification", {
+            question: "Platform apa yang digunakan?",
+            options: [
+              { label: "Web", description: "Buka lewat browser." },
+              { label: "Mobile", description: "Pasang di ponsel." },
+            ],
+            allowCustom: true,
+          })],
+        };
+      }
+      if (userText === "Situs web untuk bisnis" || userText === "Web") {
+        return { content: `Pilihan diterima: ${userText}.`, toolCalls: [] };
+      }
       if (userText === "Rusak") throw new Error("Provider error 500: token=abcdef1234567890");
       if (userText === "Shell") {
         if (last.role === "tool") return { content: "Menunggu persetujuan.", toolCalls: [] };
@@ -129,6 +153,22 @@ try {
   const texts = (messages: any[]) => messages.map((message) => message.content);
   const fresh = async (title: string) =>
     (await json(`/api/agents/${agent!.id}/chat-conversation`, { content: title })).id as string;
+  const waitForRunStatus = async (runId: string, status: string) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const run = await json(`/api/coding-runs/${runId}`);
+      if (run.status === status) return run;
+      await Bun.sleep(50);
+    }
+    throw new Error(`Run ${runId} did not reach ${status}`);
+  };
+  const finished = async (runId: string) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const run = await json(`/api/coding-runs/${runId}`);
+      if (["completed", "failed", "cancelled"].includes(run.status)) return run;
+      await Bun.sleep(50);
+    }
+    throw new Error("Run did not finish");
+  };
 
   // Retry keeps the old answer and only the active version reaches the model.
   const first = await chat({ content: "Pertama" });
@@ -218,6 +258,49 @@ try {
     WHERE conversation_id=${work.conversation.id} AND kind IN ('activity','reasoning.delta')`;
   assert.ok(live!.n > 0);
 
+  // A direct run stores the structured question and resumes with a custom answer in the same run.
+  const directConversation = await fresh("Klarifikasi langsung");
+  await chat({ mode: "agent", conversationId: directConversation, content: "Klarifikasi langsung" });
+  const directPending = await activity(directConversation);
+  assert.equal(directPending.status, "waiting_input");
+  assert.deepEqual(directPending.events.find((event: any) => event.type === "clarification").clarification, {
+    question: "Platform apa yang digunakan?",
+    options: [
+      { label: "Web", description: "Buka lewat browser." },
+      { label: "Mobile", description: "Pasang di ponsel." },
+    ],
+    allowCustom: true,
+    status: "pending",
+  });
+  assert.equal(
+    (await request(`/api/coding-runs/${directPending.id}/resume`, {})).status,
+    400,
+    "waiting_input cannot resume without an answer",
+  );
+  await json(`/api/coding-runs/${directPending.id}/resume`, { instruction: "Situs web untuk bisnis" });
+  await finished(directPending.id);
+  const directDone = await activity(directConversation);
+  assert.equal(directDone.status, "completed");
+  assert.equal(directDone.id, directPending.id);
+  assert.equal(directDone.events.find((event: any) => event.type === "clarification").clarification.status, "answered");
+  thread = await view(directConversation);
+  assert.equal(thread.messages.filter((message: any) => message.role === "user" && message.content === "Situs web untuk bisnis").length, 1);
+  assert.equal(lastSeen.at(-1), "Situs web untuk bisnis");
+  assert.equal(lastSeen.filter((content) => content === "Situs web untuk bisnis").length, 1);
+
+  // Skipping cancels the waiting run, and the provider does not receive another turn.
+  const skippedConversation = await fresh("Lewati");
+  await chat({ mode: "agent", conversationId: skippedConversation, content: "Lewati" });
+  const skippedPending = await activity(skippedConversation);
+  assert.equal(skippedPending.status, "waiting_input");
+  const questionsBeforeSkip = clarificationCalls;
+  await json(`/api/coding-runs/${skippedPending.id}/skip-clarification`, {});
+  const skippedRun = await json(`/api/coding-runs/${skippedPending.id}`);
+  assert.equal(skippedRun.status, "cancelled");
+  const skippedEvents = await activity(skippedConversation);
+  assert.equal(skippedEvents.events.find((event: any) => event.type === "clarification").clarification.status, "skipped");
+  assert.equal(clarificationCalls, questionsBeforeSkip);
+
   // A failed run keeps a redacted error and stack.
   const failed = await chat({ mode: "agent", conversationId: await fresh("Rusak"), content: "Rusak" });
   const failedRun = await activity(failed.conversation.id);
@@ -243,14 +326,38 @@ try {
   agentRuntimeConfig.workerPollMs = 50;
   const { worker } = await import("./agent-runtime/main");
   close = async () => { worker.stop(); await Bun.sleep(300); await sql.end(); };
-  const finished = async (runId: string) => {
-    for (let attempt = 0; attempt < 200; attempt++) {
-      const run = await json(`/api/coding-runs/${runId}`);
-      if (["completed", "failed", "cancelled"].includes(run.status)) return run;
-      await Bun.sleep(50);
-    }
-    throw new Error("Run did not finish");
-  };
+  // The persistent worker resumes the existing run after storing the selected answer.
+  const persistentConversation = await fresh("Klarifikasi persisten");
+  const persistentQueued = await chat({
+    mode: "agent",
+    conversationId: persistentConversation,
+    content: "Klarifikasi persisten",
+  });
+  const persistentPending = await waitForRunStatus(persistentQueued.runId, "waiting_input");
+  await json(`/api/coding-runs/${persistentPending.id}/resume`, { instruction: "Web" });
+  await finished(persistentPending.id);
+  const persistentDone = await activity(persistentConversation);
+  assert.equal(persistentDone.id, persistentPending.id);
+  assert.equal(persistentDone.status, "completed");
+  assert.equal(persistentDone.events.find((event: any) => event.type === "clarification").clarification.status, "answered");
+  thread = await view(persistentConversation);
+  assert.equal(thread.messages.filter((message: any) => message.role === "user" && message.content === "Web").length, 1);
+
+  const persistentSkipConversation = await fresh("Lewati");
+  const persistentSkipQueued = await chat({
+    mode: "agent",
+    conversationId: persistentSkipConversation,
+    content: "Lewati",
+  });
+  const persistentSkipPending = await waitForRunStatus(persistentSkipQueued.runId, "waiting_input");
+  const persistentQuestionsBeforeSkip = clarificationCalls;
+  await json(`/api/coding-runs/${persistentSkipPending.id}/skip-clarification`, {});
+  const persistentSkipped = await finished(persistentSkipPending.id);
+  assert.equal(persistentSkipped.status, "cancelled");
+  const persistentSkipEvents = await activity(persistentSkipConversation);
+  assert.equal(persistentSkipEvents.events.find((event: any) => event.type === "clarification").clarification.status, "skipped");
+  assert.equal(clarificationCalls, persistentQuestionsBeforeSkip);
+
   const upload = await json("/api/artifacts", { name: "catatan.md", content: "# Catatan" });
   const queued = await chat({ mode: "agent", content: "Kerjakan", references: [upload.artifact.revisionId] });
   assert.equal(queued.status, "queued");
@@ -265,6 +372,20 @@ try {
   assert.equal(thread.messages.length, 2);
   assert.equal(thread.messages[1].versions.ids.length, 2);
   assert.ok((await sql`SELECT count(*)::int AS n FROM messages WHERE conversation_id=${queued.conversationId} AND role='user'`)[0]!.n === 1);
+
+  for (const prompt of ["Klarifikasi UI", "Klarifikasi UI custom", "Lewati"]) {
+    const conversationId = await fresh(prompt);
+    const result = await chat({ mode: "agent", conversationId, content: prompt });
+    const pending = await waitForRunStatus(result.runId, "waiting_input");
+    assert.equal(pending.conversation_id, conversationId);
+  }
+
+  const { smokeClarificationBrowser } = await import("./smoke-clarification-browser");
+  await smokeClarificationBrowser(
+    "/repl/tools/bin/chromium",
+    (request) => endpoint.fetch(request),
+    org!.id as string,
+  );
 
   console.log("Chat HTTP smoke passed");
 } finally {

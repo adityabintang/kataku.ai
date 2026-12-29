@@ -169,6 +169,10 @@ export type Subagent = {
   durationMs?: number;
   sources?: SourceLink[];
 };
+export type ClarificationOption = {
+  label: string;
+  description?: string;
+};
 export type RunEvent = {
   type:
     | "started"
@@ -182,6 +186,7 @@ export type RunEvent = {
     | "usage"
     | "plan"
     | "queue"
+    | "clarification"
     | "subagent";
   at: string;
   toolName?: string;
@@ -204,5 +209,11 @@ export type RunEvent = {
   usage?: ContextUsage;
   plan?: Plan;
   todos?: Todo[];
+  clarification?: {
+    question: string;
+    options: ClarificationOption[];
+    allowCustom: boolean;
+    status: "pending" | "answered" | "skipped";
+  };
   subagent?: Subagent;
 };

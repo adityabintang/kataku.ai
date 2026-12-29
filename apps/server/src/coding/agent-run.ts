@@ -351,7 +351,32 @@ export async function runCodingAgentLoop(
         const clarification = (() => {
           try {
             const error = JSON.parse(output).error;
-            return error?.code === "clarification_required" && typeof error.message === "string" ? error.message : undefined;
+            if (error?.code !== "clarification_required" || typeof error.message !== "string") return undefined;
+            const value = error.clarification;
+            const rawOptions: unknown[] = Array.isArray(value?.options) ? value.options : [];
+            const seenOptions = new Set<string>();
+            const options = rawOptions.flatMap((rawOption) => {
+              const option = typeof rawOption === "string"
+                ? { label: rawOption }
+                : rawOption && typeof rawOption === "object" && !Array.isArray(rawOption)
+                  ? rawOption as Record<string, unknown>
+                  : null;
+              const label = typeof option?.label === "string" ? option.label.trim().slice(0, 160) : "";
+              const key = label.toLocaleLowerCase();
+              if (!label || seenOptions.has(key)) return [];
+              seenOptions.add(key);
+              const description = typeof option?.description === "string"
+                ? option.description.trim().slice(0, 240)
+                : "";
+              return [{ label, ...(description ? { description } : {}) }];
+            }).slice(0, 6);
+            return {
+              question: typeof value?.question === "string" && value.question.trim()
+                ? value.question.trim().slice(0, 1000)
+                : error.message.slice(0, 1000),
+              options,
+              allowCustom: value?.allowCustom !== false,
+            };
           } catch {
             return undefined;
           }
@@ -392,9 +417,21 @@ export async function runCodingAgentLoop(
           name: call.name,
         });
         if (clarification) {
+          emit(input, {
+            type: "clarification",
+            toolCallId: call.id,
+            clarification: { ...clarification, status: "pending" },
+          });
           await input.onRoundComplete?.(input.messages, rounds);
           emit(input, { type: "waiting_input" });
-          return { content: clarification, messages: input.messages, toolEvents, rounds, status: "waiting_input", clarification: true };
+          return {
+            content: clarification.question,
+            messages: input.messages,
+            toolEvents,
+            rounds,
+            status: "waiting_input",
+            clarification: true,
+          };
         }
       }
 

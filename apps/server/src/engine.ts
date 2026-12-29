@@ -169,10 +169,25 @@ const startProjectTool: ToolDef = {
 
 const askClarificationTool: ToolDef = {
   name: "ask_clarification",
-  description: "Ask the user one question when the target or a consequential decision is unclear. End the turn and wait for the user's answer before taking action.",
+  description: "Ask one question when the target or a consequential decision is unclear. You may offer up to six choices; the user can also write a custom answer. End the turn and wait for an answer before taking action.",
   parameters: {
     type: "object",
-    properties: { question: { type: "string" } },
+    properties: {
+      question: { type: "string" },
+      options: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            description: { type: "string" },
+          },
+          required: ["label"],
+        },
+        maxItems: 6,
+      },
+      allowCustom: { type: "boolean" },
+    },
     required: ["question"],
   },
 };
@@ -1030,7 +1045,36 @@ export async function chatWithAgent(opts: {
           }
           if (call.name === askClarificationTool.name) {
             const question = typeof call.arguments.question === "string" ? call.arguments.question.trim().slice(0, 1000) : "";
-            return JSON.stringify({ ok: false, error: { code: "clarification_required", message: question || "Target atau keputusan apa yang perlu saya gunakan?" } });
+            const rawOptions = Array.isArray(call.arguments.options) ? call.arguments.options : [];
+            const seenOptions = new Set<string>();
+            const options = rawOptions.flatMap((value) => {
+              const option = typeof value === "string"
+                ? { label: value }
+                : value && typeof value === "object" && !Array.isArray(value)
+                  ? value as Record<string, unknown>
+                  : null;
+              const label = typeof option?.label === "string" ? option.label.trim().slice(0, 160) : "";
+              const key = label.toLocaleLowerCase();
+              if (!label || seenOptions.has(key)) return [];
+              seenOptions.add(key);
+              const description = typeof option?.description === "string"
+                ? option.description.trim().slice(0, 240)
+                : "";
+              return [{ label, ...(description ? { description } : {}) }];
+            }).slice(0, 6);
+            const clarification = {
+              question: question || "Target atau keputusan apa yang perlu saya gunakan?",
+              options,
+              allowCustom: options.length === 0 || call.arguments.allowCustom !== false,
+            };
+            return JSON.stringify({
+              ok: false,
+              error: {
+                code: "clarification_required",
+                message: clarification.question,
+                clarification,
+              },
+            });
           }
           if (call.name === updatePlanTool.name) {
             const plan = planFromArgs(call.arguments);
@@ -1086,7 +1130,7 @@ export async function chatWithAgent(opts: {
           codingEvents.push(event);
           if (event.type === "tool_started" || event.type === "tool_finished") {
             void publish(live, event.type === "tool_started" ? "tool.started" : "tool.completed", event).catch(() => undefined);
-          } else if (event.type === "reasoning" || event.type === "failed") {
+          } else if (event.type === "reasoning" || event.type === "failed" || event.type === "clarification") {
             void publish(live, "activity", event).catch(() => undefined);
           }
           void persistCodingEvents(event.type === "tool_finished" || event.type === "reasoning");
