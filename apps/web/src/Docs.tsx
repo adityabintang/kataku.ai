@@ -428,7 +428,9 @@ export default function Docs({ onLogin, onRegister, onBack, loggedIn = false }: 
           <main className="docs-content">
             <header className="docs-head">
               <p className="docs-kicker">Dokumentasi</p>
-              <h1>Dokumentasi kataku.ai</h1>
+              <h1>
+                Dokumentasi <em>kataku.ai</em>
+              </h1>
               <p className="docs-lede">
                 Cara memakai kataku.ai, dari akun pertama sampai Telegram. Halaman ini menjelaskan
                 agent, provider model custom, chat, skills, memory, tugas terjadwal, dan channel

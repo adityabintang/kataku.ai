@@ -1,6 +1,7 @@
 import {useLive,ApprovalDiff,TerminalLog,Diff,currentLiveAnswer} from "./CodingLive";
 import type { Agent } from "@kataku/shared-types";
 import {
+  ArrowLeft,
   ArrowUp,
   BookOpen,
   Check,
@@ -36,6 +37,7 @@ import Brand from "./Brand";
 import Docs from "./Docs";
 import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
+import LogoMark from "./LogoMark";
 import ProjectPanel, { useCodingProject } from "./ProjectPanel";
 import ChatActivity, { type CodingRun } from "./ChatActivity";
 import { groupTranscript } from "./chatTranscript";
@@ -69,12 +71,9 @@ export default function App() {
   }, []);
   if (loading)
     return (
-      <div className="auth-shell">
-        <div className="auth-main">
-          <div className="auth" role="status">
-            Memuat kataku.ai...
-          </div>
-        </div>
+      <div className="app-loading" role="status">
+        <LogoMark className="app-loading-mark" aria-hidden="true" focusable="false" />
+        <span>Memuat kataku.ai...</span>
       </div>
     );
   if (!user) {
@@ -191,57 +190,148 @@ function Auth({
       setErr(e.message);
     }
   }
+  const isLogin = mode === "login";
   return (
     <div className="auth-shell">
       <aside className="auth-side">
-        <Brand />
+        <Brand inverse />
         <div className="auth-quote">
           <h1>
-            {mode === "login"
-              ? "Lanjutkan percakapan terakhir agentmu."
-              : "Agent pertamamu mulai dari satu identitas yang jelas."}
+            {isLogin ? (
+              <>
+                Lanjutkan percakapan <em>terakhir agentmu.</em>
+              </>
+            ) : (
+              <>
+                Agent pertamamu mulai dari <em>satu identitas yang jelas.</em>
+              </>
+            )}
           </h1>
           <p>
             Dashboard dan Telegram membuka percakapan yang sama. Setiap agent menyimpan tools,
             skills, dan memory-nya sendiri.
           </p>
         </div>
-        <p className="muted">Biaya model memakai kunci API milik organisasimu sendiri.</p>
+        <div className="auth-thread" aria-hidden="true">
+          <div className="auth-thread-row">
+            <span className="auth-thread-where">Dashboard</span>
+            <p>Siapkan ringkasan laporan minggu ini.</p>
+          </div>
+          <div className="auth-thread-row is-accent">
+            <span className="auth-thread-where">Telegram</span>
+            <p>Kirim versi singkatnya saja.</p>
+          </div>
+        </div>
+        <p className="auth-side-foot">Biaya model memakai kunci API milik organisasimu sendiri.</p>
       </aside>
       <div className="auth-main">
+        <button type="button" className="ghost small auth-back" onClick={onBack}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          Kembali ke beranda
+        </button>
         <form className="auth" onSubmit={submit}>
-          <Brand />
-          <h1>{mode === "login" ? "Selamat datang kembali" : "Buat ruang kerjamu"}</h1>
-          <p className="muted">
-            {mode === "login"
-              ? "Masuk untuk melanjutkan ke agent kamu."
-              : "Organisasi pertamamu dibuat bersama akun ini. Agent yang kamu buat bersifat privat milikmu."}
-          </p>
-          <a className="button-link secondary" href="/api/auth/oauth/github">
-            Masuk dengan GitHub
+          <span className="auth-brand">
+            <Brand />
+          </span>
+          <div className="auth-switch" role="group" aria-label="Pilih cara masuk">
+            <button
+              type="button"
+              aria-pressed={isLogin}
+              onClick={() => {
+                setMode("login");
+                setErr("");
+              }}
+            >
+              Masuk
+            </button>
+            <button
+              type="button"
+              aria-pressed={!isLogin}
+              onClick={() => {
+                setMode("register");
+                setErr("");
+              }}
+            >
+              Buat akun
+            </button>
+          </div>
+          <div className="auth-head">
+            <h1>{isLogin ? "Selamat datang kembali" : "Buat ruang kerjamu"}</h1>
+            <p className="muted">
+              {isLogin
+                ? "Masuk untuk melanjutkan ke agent kamu."
+                : "Organisasi pertamamu dibuat bersama akun ini. Agent yang kamu buat bersifat privat milikmu."}
+            </p>
+          </div>
+          <a className="button-link secondary auth-oauth" href="/api/auth/oauth/github">
+            <GithubMark />
+            {isLogin ? "Masuk dengan GitHub" : "Daftar dengan GitHub"}
           </a>
-          {mode === "register" && (
+          <p className="auth-divider">
+            <span>atau dengan email</span>
+          </p>
+          {!isLogin && (
             <label>
               Nama
-              <input value={name} onChange={(e) => setName(e.target.value)} />
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoComplete="name"
+                placeholder="Nama lengkap"
+              />
             </label>
           )}
           <label>
             Email
-            <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required />
+            <input
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              type="email"
+              required
+              autoComplete="email"
+              placeholder="nama@perusahaan.com"
+            />
           </label>
           <label>
-            Kata sandi
+            <span className="auth-label-row">
+              Kata sandi
+              {isLogin && (
+                <button
+                  type="button"
+                  className="auth-link"
+                  onClick={async () => {
+                    setErr("");
+                    if (!email) {
+                      setErr("Isi email dulu, lalu pilih Lupa kata sandi.");
+                      return;
+                    }
+                    try {
+                      await api("/api/auth/forgot-password", {
+                        method: "POST",
+                        body: JSON.stringify({ email }),
+                      });
+                      setInfo("Jika akun ada, email reset dikirim (perlu SMTP).");
+                    } catch (e: any) {
+                      setErr(e.message);
+                    }
+                  }}
+                >
+                  Lupa kata sandi?
+                </button>
+              )}
+            </span>
             <input
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               type="password"
               required
+              autoComplete={isLogin ? "current-password" : "new-password"}
             />
           </label>
           {location.pathname === "/accept-invitation" && token && (
             <button
               type="button"
+              className="secondary"
               onClick={async () => {
                 try {
                   await api("/api/invitations/accept", {
@@ -267,34 +357,19 @@ function Auth({
               {info}
             </div>
           )}
-          <button type="submit">{mode === "login" ? "Masuk" : "Buat akun"}</button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => setMode(mode === "login" ? "register" : "login")}
-          >
-            {mode === "login" ? "Belum punya akun? Buat akun" : "Sudah punya akun? Masuk"}
+          <button type="submit" className="primary auth-submit">
+            {isLogin ? "Masuk" : "Buat akun"}
           </button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={async () => {
-              try {
-                await api("/api/auth/forgot-password", {
-                  method: "POST",
-                  body: JSON.stringify({ email }),
-                });
-                setInfo("Jika akun ada, email reset dikirim (perlu SMTP).");
-              } catch (e: any) {
-                setErr(e.message);
-              }
-            }}
-          >
-            Lupa kata sandi
-          </button>
-          <button type="button" className="ghost" onClick={onBack}>
-            Kembali ke beranda
-          </button>
+          <p className="auth-foot">
+            {isLogin ? "Belum punya akun?" : "Sudah punya akun?"}{" "}
+            <button
+              type="button"
+              className="auth-link"
+              onClick={() => setMode(isLogin ? "register" : "login")}
+            >
+              {isLogin ? "Buat akun" : "Masuk"}
+            </button>
+          </p>
         </form>
       </div>
     </div>
@@ -1512,7 +1587,7 @@ function Dashboard({
     <div className="layout" data-mobile-tab={mobileTab} data-project-open={showProject || undefined}>
       <div className="rail" aria-label="Agent">
         <span className="rail-logo" aria-hidden="true">
-          [LOGO]
+          <LogoMark focusable="false" />
         </span>
         <span className="rail-divider" aria-hidden="true" />
         {agents.map((a, i) => (
@@ -2019,7 +2094,9 @@ function Dashboard({
                   <span className="empty-avatar" aria-hidden="true">
                     {initials(agent.name)}
                   </span>
-                  <strong>{`Mau ${agent.name} kerjakan apa?`}</strong>
+                  <strong>
+                    Mau <em>{agent.name}</em> kerjakan apa?
+                  </strong>
                   <p className="empty-sub">
                     Agent ini punya prompt, tools, skills, dan memory sendiri.
                   </p>
@@ -2636,15 +2713,16 @@ function Dashboard({
             />
           </div>
           {msgs.length === 0 && agent && !loadingData && (
-            <div className="suggestions">
+            <div className="suggestions" aria-label="Contoh permintaan">
               {suggestions.map((s) => (
                 <button
                   key={s}
                   type="button"
-                  className="pill"
+                  className="suggestion"
                   onClick={() => send(undefined, false, s)}
                 >
-                  {s}
+                  <MessageCircle size={16} aria-hidden="true" />
+                  <span>{s}</span>
                 </button>
               ))}
             </div>
