@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import Brand from "./Brand";
+import HeroField from "./HeroField";
 import "./landing.css";
 
 type Props = {
@@ -181,80 +182,113 @@ function UseCaseTabs() {
   );
 }
 
+/** Tilts the product stage back in 3D and lays it flat as it scrolls into view. */
+function useScrollTilt() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight;
+      // 1 when the stage top sits at the viewport bottom, 0 once it reaches 25% from the top.
+      const progress = Math.max(0, Math.min(1, (rect.top - vh * 0.25) / (vh * 0.75)));
+      el.style.setProperty("--tilt", progress.toFixed(3));
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, []);
+  return ref;
+}
+
 function ProductStage() {
+  const tiltRef = useScrollTilt();
   return (
-    <div className="lp-stage">
-      <div className="lp-app" role="img" aria-label="Contoh tampilan dashboard kataku.ai">
-        <div className="lp-app-side" aria-hidden="true">
-          <span className="lp-app-label">Agent kamu</span>
-          <div className="lp-app-agent active">
-            <span className="lp-avatar accent">PP</span>
-            <span>
-              Penulis Produk
-              <small>provider custom</small>
-            </span>
-          </div>
-          <div className="lp-app-agent">
-            <span className="lp-avatar">AL</span>
-            <span>
-              Analis Laporan
-              <small>memory terpisah</small>
-            </span>
-          </div>
-          <span className="lp-app-label">Percakapan</span>
-          <span className="lp-app-conv active">Caption peluncuran</span>
-          <span className="lp-app-conv">Ringkasan minggu ke-3</span>
-          <span className="lp-app-conv">Draf email mitra</span>
-        </div>
-        <div className="lp-app-chat" aria-hidden="true">
-          <div className="lp-app-head">
-            <strong>Penulis Produk</strong>
-            <span>Percakapan yang sama di dashboard dan Telegram</span>
-          </div>
-          <div className="lp-app-thread">
-            <div className="lp-bubble user">
-              Buatkan tiga pilihan caption untuk peluncuran besok.
+    <div className="lp-stage-3d" ref={tiltRef}>
+      <div className="lp-stage">
+        <div className="lp-app" role="img" aria-label="Contoh tampilan dashboard kataku.ai">
+          <div className="lp-app-side" aria-hidden="true">
+            <span className="lp-app-label">Agent kamu</span>
+            <div className="lp-app-agent active">
+              <span className="lp-avatar accent">PP</span>
+              <span>
+                Penulis Produk
+                <small>provider custom</small>
+              </span>
             </div>
-            <div className="lp-mini-reply">
-              <span className="lp-avatar accent sm">PP</span>
-              <div>
-                <p className="lp-reply-name">Penulis Produk</p>
-                <p>
-                  Berikut tiga pilihan dengan nada berbeda. Pilihan kedua paling singkat untuk
-                  Telegram, pilihan ketiga menyisakan ruang untuk tautan.
-                </p>
-                <span className="lp-chips">
-                  <span className="lp-chip">
-                    <span className="lp-chip-dot ok" />
-                    tool selesai
+            <div className="lp-app-agent">
+              <span className="lp-avatar">AL</span>
+              <span>
+                Analis Laporan
+                <small>memory terpisah</small>
+              </span>
+            </div>
+            <span className="lp-app-label">Percakapan</span>
+            <span className="lp-app-conv active">Caption peluncuran</span>
+            <span className="lp-app-conv">Ringkasan minggu ke-3</span>
+            <span className="lp-app-conv">Draf email mitra</span>
+          </div>
+          <div className="lp-app-chat" aria-hidden="true">
+            <div className="lp-app-head">
+              <strong>Penulis Produk</strong>
+              <span>Percakapan yang sama di dashboard dan Telegram</span>
+            </div>
+            <div className="lp-app-thread">
+              <div className="lp-bubble user">
+                Buatkan tiga pilihan caption untuk peluncuran besok.
+              </div>
+              <div className="lp-mini-reply">
+                <span className="lp-avatar accent sm">PP</span>
+                <div>
+                  <p className="lp-reply-name">Penulis Produk</p>
+                  <p>
+                    Berikut tiga pilihan dengan nada berbeda. Pilihan kedua paling singkat untuk
+                    Telegram, pilihan ketiga menyisakan ruang untuk tautan.
+                  </p>
+                  <span className="lp-chips">
+                    <span className="lp-chip">
+                      <span className="lp-chip-dot ok" />
+                      tool selesai
+                    </span>
+                    <span className="lp-chip">
+                      <span className="lp-chip-dot ok" />
+                      memory diperbarui
+                    </span>
                   </span>
-                  <span className="lp-chip">
-                    <span className="lp-chip-dot ok" />
-                    memory diperbarui
-                  </span>
-                </span>
+                </div>
               </div>
             </div>
-          </div>
-          <div className="lp-app-composer">
-            <span>Tulis pesan ke Penulis Produk...</span>
-            <span className="lp-app-composer-bar">
-              <span className="lp-chip">model milikmu</span>
-              <span className="lp-send">
-                <ArrowUp size={14} />
+            <div className="lp-app-composer">
+              <span>Tulis pesan ke Penulis Produk...</span>
+              <span className="lp-app-composer-bar">
+                <span className="lp-chip">model milikmu</span>
+                <span className="lp-send">
+                  <ArrowUp size={14} />
+                </span>
               </span>
-            </span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="lp-telegram" aria-hidden="true">
-        <div className="lp-telegram-head">
-          <Send size={13} />
-          <span>Telegram · Penulis Produk</span>
+        <div className="lp-telegram" aria-hidden="true">
+          <div className="lp-telegram-head">
+            <Send size={13} />
+            <span>Telegram · Penulis Produk</span>
+          </div>
+          <div className="lp-tg-msg me">Pakai pilihan kedua, kirim sebagai pengingat jam 9.</div>
+          <div className="lp-tg-msg">Siap. Pengingat dijadwalkan ke home channel pukul 09.00.</div>
         </div>
-        <div className="lp-tg-msg me">Pakai pilihan kedua, kirim sebagai pengingat jam 9.</div>
-        <div className="lp-tg-msg">Siap. Pengingat dijadwalkan ke home channel pukul 09.00.</div>
       </div>
     </div>
   );
@@ -341,6 +375,7 @@ export default function Landing({ onLogin, onRegister, onDocs }: Props) {
       </div>
 
       <header className="lp-hero">
+        <HeroField />
         <div className="lp-wrap lp-hero-copy">
           <h1>
             Agent yang bekerja di dashboard, dan tetap bisa <em>dihubungi dari Telegram.</em>

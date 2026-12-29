@@ -118,6 +118,7 @@ Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tan
 ## 6. Motion dan aksesibilitas
 
 - Transisi menyebut properti secara eksplisit; jangan pakai `transition: all`. Hover hanya di dalam `@media (hover: hover)`.
+- Hero landing satu-satunya tempat dengan motion 3D: field gelembung chat (bentuk logo) di `HeroField.tsx`, canvas 2D dengan proyeksi perspektif buatan sendiri, berputar pelan dan miring mengikuti pointer. Garis ink maksimal alpha 0.25, sekitar 10% gelembung oranye sebagai satu aksen. Field di-mask memudar di bawah headline agar kontras teks tetap penuh. Stage produk miring ke belakang (rotateX maks 22deg, 12deg di mobile) lalu rata saat di-scroll masuk. Keduanya berhenti saat offscreen atau tab tersembunyi, dan mati total di `prefers-reduced-motion`. Jangan pakai motion 3D di dashboard, auth, atau docs.
 - Gerakan menghormati `prefers-reduced-motion`: animasi pesan, dot mengetik, dan scale tekan dimatikan.
 - Semua kontrol interaktif bisa dijangkau keyboard dan punya nama aksesibel. Fokus terlihat dengan `--focus-ring`.
 - Layout harus tetap terbaca di 320px dan zoom 200%: tidak ada scroll horizontal, teks penting tidak terpotong tanpa cara membukanya.
