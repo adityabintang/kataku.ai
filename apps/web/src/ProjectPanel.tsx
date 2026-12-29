@@ -280,6 +280,8 @@ export default function ProjectPanel({
   const [fileAttempt, setFileAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
+  const [browserFullscreen, setBrowserFullscreen] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const requested = useRef("");
@@ -303,9 +305,16 @@ export default function ProjectPanel({
   const frameUrl = previewUrl && URL.canParse(previewUrl) ? new URL(previewUrl) : null;
   const isolated = frameUrl?.protocol === "https:" && frameUrl.origin !== window.location.origin;
   const expiresAt = project.previewExpiresAt;
+  const fullscreen = fallbackFullscreen || browserFullscreen;
 
   useEffect(() => {
     closeButton.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const update = () => setBrowserFullscreen(document.fullscreenElement === panel.current);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
   }, []);
 
   useEffect(() => {
@@ -387,14 +396,45 @@ export default function ProjectPanel({
     }
   }
 
+  async function toggleFullscreen() {
+    setError("");
+    if (fallbackFullscreen) {
+      setFallbackFullscreen(false);
+      return;
+    }
+    if (document.fullscreenElement === panel.current) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        setFallbackFullscreen(true);
+      }
+      return;
+    }
+    try {
+      if (!document.fullscreenEnabled || !panel.current?.requestFullscreen) {
+        setFallbackFullscreen(true);
+        return;
+      }
+      await panel.current.requestFullscreen();
+    } catch {
+      setFallbackFullscreen(true);
+    }
+  }
+
   return (
     <aside
       id="coding-project-panel"
-      className="coding-project-panel kataku-project-panel"
+      className={`coding-project-panel kataku-project-panel${fallbackFullscreen ? " is-fallback-fullscreen" : ""}`}
       ref={panel}
       aria-label="Proyek"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !document.fullscreenElement) close();
+        if (event.key !== "Escape") return;
+        if (fallbackFullscreen) {
+          event.preventDefault();
+          setFallbackFullscreen(false);
+        } else if (!document.fullscreenElement) {
+          close();
+        }
       }}
     >
       <header className="kataku-project-header">
@@ -447,22 +487,16 @@ export default function ProjectPanel({
               <span className="visually-hidden">Muat ulang</span>
             </button>
           )}
-          {document.fullscreenEnabled && (
-            <button
-              type="button"
-              className="kataku-project-action"
-              title="Layar penuh"
-              onClick={() => {
-                const action = document.fullscreenElement
-                  ? document.exitFullscreen()
-                  : panel.current?.requestFullscreen();
-                action?.catch(() => setError("Tampilan layar penuh gagal dibuka."));
-              }}
-            >
-              <Maximize2 size={16} aria-hidden="true" />
-              <span className="visually-hidden">Layar penuh</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="kataku-project-action"
+            title={fullscreen ? "Keluar dari layar penuh" : "Layar penuh"}
+            aria-label={fullscreen ? "Keluar dari layar penuh" : "Layar penuh"}
+            aria-pressed={fullscreen}
+            onClick={() => void toggleFullscreen()}
+          >
+            <Maximize2 size={16} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="kataku-project-action"
