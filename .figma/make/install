@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+
+bun_home="$HOME/.cache/figma-make/bun-1.5.0"
+export PATH="$bun_home/node_modules/.bin:$PATH"
+if ! "$bun_home/node_modules/.bin/bun" --version >/dev/null 2>&1; then
+  npm install --prefix "$bun_home" --no-save --package-lock=false --no-audit --no-fund --ignore-scripts=false bun@1.5.0
+fi
+
+if [ -f bun.lock ] || [ -f bun.lockb ]; then
+  exec bun install --frozen-lockfile
+fi
+exec bun install --no-save

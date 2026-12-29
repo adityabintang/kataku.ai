@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/.cache/figma-make/bun-1.5.0/node_modules/.bin:$PATH"
+
+if [[ -n "${FIGMA_PUBLIC_URL:-}" ]]; then
+  __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=$(node -e 'process.stdout.write(new URL(process.argv[1]).hostname)' "$FIGMA_PUBLIC_URL")
+  export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS
+fi
+
+(
+  cd apps/server
+  PORT=3001 exec bun --watch src/index.ts
+) &
+api_pid=$!
+web_pid=
+cleanup() {
+  trap - EXIT
+  kill "$api_pid" ${web_pid:+"$web_pid"} 2>/dev/null || true
+  wait "$api_pid" ${web_pid:+"$web_pid"} 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+
+(
+  cd apps/web
+  exec node node_modules/.bin/vite --host 0.0.0.0 --port "$PORT" --strictPort
+) &
+web_pid=$!
+
+wait -n "$api_pid" "$web_pid"
