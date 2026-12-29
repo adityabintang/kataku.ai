@@ -6,7 +6,8 @@ Sumber kebenaran untuk UI web di `apps/web`. Token dan pola di bawah diekstrak d
 
 - Clean dan netral: latar abu terang, permukaan putih, teks hampir hitam, satu aksen oranye untuk status dan penanda aktif.
 - Warna krem lama (`#f7f4ed`, `#fcfbf8`, `#eceae4`) sudah dihapus. Jangan kembalikan.
-- Kedalaman dari border dan kontras permukaan, bukan shadow besar. Satu-satunya shadow adalah focus ring dan inset tipis pada tombol.
+- Kedalaman dari border dan kontras permukaan, bukan shadow besar. Shadow hanya untuk focus ring, inset tipis pada tombol, dan `--shadow-raise` pada permukaan interaksi utama (composer chat dan jendela produk di hero landing).
+- Motif identitas: aksen serif italic (`--font-display`) untuk satu frasa kunci di heading landing, auth, docs, dan sapaan chat kosong. Nama produk "kataku" berarti "kata-kataku", jadi suara editorial ini dipakai hemat, maksimal satu frasa per heading, tidak pernah untuk isi atau label.
 - Bahasa UI: Bahasa Indonesia, spesifik, tanpa klaim yang tidak bisa dibuktikan. Tanpa em dash (U+2014) di copy UI.
 - Setiap kontrol harus benar-benar berfungsi. Jangan tampilkan kontrol mati, link ke halaman yang belum ada, atau angka yang dibuat-buat.
 
@@ -44,12 +45,14 @@ Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tan
 
 ## 3. Tipografi
 
-- Font utama: `Inter`, dengan fallback `"Camera Plain Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`. Font dimuat dari sistem dan fallback; jangan tambah unduhan font baru tanpa alasan.
+- Font utama: `Inter` (400, 500, 600), dengan fallback `"Camera Plain Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`. Inter dan Instrument Serif dimuat dari Google Fonts di `apps/web/index.html` supaya tampilan konsisten di semua sistem.
+- Font display: `--font-display: "Instrument Serif"`, italic, weight 400, hanya untuk elemen `<em>` di heading (lihat motif identitas di Prinsip).
 - Bobot yang dipakai: 400 (isi), 500 (label, tombol, heading), 600 (penekanan, nama, marker list). Jangan pakai 700.
 - Skala yang dipakai di web saat ini:
-  - Hero landing: 64px, weight 500, line-height 1.15, letter-spacing -2.2px. Mobile 40px.
-  - Judul section: 46px, weight 500, letter-spacing -1.6px. Mobile 34px.
-  - Judul docs: 40px, weight 500. Judul section docs: 28px, weight 500.
+  - Hero landing: clamp(40px, 6.4vw, 80px), weight 500, line-height 1.04, letter-spacing -0.045em. Mobile 40px.
+  - Judul section landing: clamp(34px, 4.2vw, 52px), weight 500, letter-spacing -0.035em. Mobile 34px.
+  - Judul docs: 52px, weight 500. Judul section docs: 32px, weight 500.
+  - Sapaan chat kosong: 38px, weight 500. Mobile 26px.
   - Heading kartu: 19-20px, weight 500.
   - Isi: 14-16px, weight 400, line-height 1.5-1.6.
   - Label dan tombol: 13-14px, weight 500.
@@ -59,7 +62,8 @@ Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tan
 
 ## 4. Radius, spacing, dan border
 
-- Radius: `--radius-s: 4px` (tombol, input, tag kecil), `--radius-m: 8px` (avatar, kartu kecil), `--radius-input: 4px` (input dan aksi pesan), `--radius-icon: 10px`, `--radius-l: 16px` (kartu besar, modal, CTA). Pill memakai 999px. Bubble pengguna memakai radius `12px 12px 0 12px`.
+- Radius: `--radius-s: 6px` (tombol, tag kecil), `--radius-m: 10px` (avatar, kartu kecil, saran chat), `--radius-input: 8px` (input dan aksi pesan), `--radius-icon: 12px`, `--radius-l: 20px` (kartu besar, modal, composer, panel chat), `--radius-xl: 28px` (stage hero, kartu CTA, panel auth). Pill memakai 999px hanya untuk chip, select di composer, dan tag status. Bubble pengguna memakai radius `18px 18px 4px 18px`.
+- Shadow: `--shadow-raise: 0 1px 2px rgba(5,5,5,0.04), 0 12px 32px -16px rgba(5,5,5,0.18)` untuk composer dan jendela produk di hero saja.
 - Spacing berbasis 8px. Padding section landing dan docs mengikuti pola Pencil: horizontal 80px desktop, 40px tablet, 24px mobile. Area pesan memakai padding 24px 48px desktop dan 16px mobile.
 - Border: `1px solid var(--color-border)` untuk kartu pasif, `1px solid var(--color-border-strong)` untuk input dan kontrol. Jangan pakai shadow untuk memisahkan kartu.
 
@@ -94,7 +98,9 @@ Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tan
 
 - Landing: nav horizontal di atas latar `--color-background`, link 14px `--color-ink-secondary`, aksi Masuk (ghost) dan Buat akun (primer). Section gelap memakai latar `--color-ink` dengan kartu permukaan putih di dalamnya.
 - Docs: sidebar permukaan putih 280px dengan pencarian berlatar `--color-background`, nav aktif memakai `--color-accent-soft` dan `--color-accent-text`, area artikel maksimal 904px dengan padding 36px 72px.
-- Dashboard: grid rail 56px, sidebar 248px, chat minmax(0, 1fr), tinggi 100dvh. Rail dan sidebar berlatar `--color-background`; chat berlatar `--color-surface`.
+- Dashboard: grid rail 56px, sidebar 248px, chat minmax(0, 1fr), tinggi 100dvh. Rail dan sidebar berlatar `--color-background`; chat adalah panel inset berlatar `--color-surface` dengan margin 8px, border `--color-border`, radius `--radius-l`. Panel proyek coding memakai perlakuan yang sama. Di mobile panel kembali full-bleed tanpa radius.
+- Tombol "Chat baru" memakai gaya primer (ink). Avatar agent aktif di rail memakai ring aksen 2px dengan jarak 2px.
+- Landing memakai stylesheet terpisah `apps/web/src/landing.css` dengan prefix `.lp-`. Komposisi: hero tengah + stage produk gelap, split sticky untuk cara kerja, tab kegunaan agent, section gelap untuk pairing, daftar definisi untuk ruang kerja, kartu CTA gelap.
 - Item nav aktif memakai `--color-surface-muted` dan weight 500. Agent aktif di sidebar memakai `--color-accent-soft` dengan border aksen. Avatar agent aktif di rail memakai ring aksen.
 - Urutan DOM sama dengan urutan visual. Pakai properti logis seperti `margin-inline-start` bila arah penting.
 
@@ -105,7 +111,8 @@ Warna identitas agent (avatar rail dan pesan) memakai siklus lima warna dari tan
 - Jawaban asisten tanpa bubble: teks 14px line-height 1.55 warna ink. Jawaban dirender sebagai Markdown (GFM): paragraf berjarak 8px, heading di dalam jawaban maksimal 15px weight 600 agar tidak menyaingi nama agent, list memakai gap 6px dan marker weight 600, link memakai `--color-accent-text` dengan underline dari font agar lolos AA, inline code 0.875em mono di atas `--color-surface-muted`, code block 13px di atas `--color-background` dengan scroll horizontal internal, tabel dibungkus scroll horizontal dengan header `--color-surface-muted`, kutipan memakai `--color-ink-secondary` dan garis `--color-border-strong`, checkbox task list bersifat read-only. HTML mentah di jawaban tidak dirender.
 - Bubble pengguna: latar `--color-ink`, teks putih, padding 12px 14px, radius `12px 12px 0 12px`, maksimal 520px.
 - Aksi pesan: target 44px, radius `--radius-input`, hover hanya di perangkat hover, label teks selalu ada. Pill token rata kanan memakai teks `--color-ink-secondary`.
-- Composer: kartu putih radius 12px, padding 12px 12px 10px, gap 10px, fokus memakai `--focus-ring`. Tombol kirim bulat 44px berlatar ink. Disclaimer 11px di bawah composer.
+- Composer: kartu putih radius `--radius-l`, padding 16px 12px 12px 14px, gap 10px, `--shadow-raise`, fokus memakai `--focus-ring`. Tombol tambah dan kirim bulat; kirim berlatar ink. Mode dan reasoning berupa select pill. Petunjuk 12px di bawah composer.
+- Empty state chat: avatar agent 52px dengan halo `--color-accent-soft`, sapaan dengan nama agent dalam serif italic, saran permintaan berupa kartu dua kolom (satu kolom di mobile).
 - Status tidak boleh disampaikan dengan warna saja. Selalu ada label teks seperti "selesai", "terhubung", atau "dicabut".
 
 ## 6. Motion dan aksesibilitas
