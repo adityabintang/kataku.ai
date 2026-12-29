@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "1aemGgAsxqTzOyegsFSwz"
+uri = "file://anti-slop/delivery-gate-redesain-chat.md"
+type = "text"
+title = "Laporan Delivery Gate: redesain chat"
+description = "Hasil pemeriksaan antislop dan daftar kontrol yang sudah diklik"
+logical_id = "e2f93300-283a-40fd-9a96-e6e216cc293b"
+content_hash = "sha256:b3813cd783cb3c38a228d1af1ab9ef6a7d3fc92678791792fac33eba476ffda9"
+size = 5804
+mtime_ms = 1798525248067
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:62b701f7-8775-484b-867b-e04046430f42/e2f93300-283a-40fd-9a96-e6e216cc293b/57a1fd93-c158-4125-9641-de73d0674b2a"
+storage_version_token = "1798525282329511"
+content_type = "text/markdown"

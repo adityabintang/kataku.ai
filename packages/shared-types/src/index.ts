@@ -116,3 +116,93 @@ export interface ChatResponse {
   message: Message;
   toolEvents: { name: string; status: string }[];
 }
+
+/* Activity recorded for a chat run. Persisted in coding_runs.events and streamed live. */
+export type StepStatus = "running" | "done" | "failed" | "approval_required" | "rejected" | "expired";
+export type SourceLink = { url: string; title: string };
+export type PlanStatus = "pending" | "in_progress" | "completed";
+export type Plan = { title: string; steps: { title: string; status: PlanStatus }[] };
+export type Todo = { content: string; status: PlanStatus };
+export type CommitFile = {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added?: number;
+  removed?: number;
+};
+export type CommitInfo = {
+  hash: string;
+  shortHash: string;
+  message: string;
+  author: string;
+  date: string;
+  files: CommitFile[];
+};
+/** Tokens of the latest model request, which is what currently occupies the context window. */
+export type ContextUsage = {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens?: number;
+  /** True when the provider reported no usage and the server estimated from text length. */
+  estimated: boolean;
+  /** Absent when the model's window is not known. */
+  contextWindow?: number;
+};
+export type SubagentStep = {
+  toolCallId: string;
+  toolName: string;
+  detail?: string;
+  status: StepStatus;
+  output?: string;
+  error?: string;
+  durationMs?: number;
+};
+export type Subagent = {
+  id: string;
+  name: string;
+  model: string;
+  task: string;
+  status: "running" | "done" | "failed";
+  steps: SubagentStep[];
+  result?: string;
+  error?: string;
+  durationMs?: number;
+  sources?: SourceLink[];
+};
+export type RunEvent = {
+  type:
+    | "started"
+    | "tool_started"
+    | "tool_finished"
+    | "completed"
+    | "cancelled"
+    | "failed"
+    | "waiting_input"
+    | "reasoning"
+    | "usage"
+    | "plan"
+    | "queue"
+    | "subagent";
+  at: string;
+  toolName?: string;
+  toolCallId?: string;
+  status?: string;
+  detail?: string;
+  /** Tool arguments with secrets and file contents removed. */
+  args?: Record<string, unknown>;
+  output?: string;
+  exitCode?: number;
+  durationMs?: number;
+  error?: string;
+  stack?: string;
+  sources?: SourceLink[];
+  commit?: CommitInfo;
+  /** The to-do item that was in progress when the step started. */
+  task?: string;
+  /** Reasoning text sent by the provider. */
+  text?: string;
+  usage?: ContextUsage;
+  plan?: Plan;
+  todos?: Todo[];
+  subagent?: Subagent;
+};

@@ -17,12 +17,15 @@ export interface ToolCall {
 }
 export interface LLMResult {
   content: string;
+  /** Reasoning text, only when the provider sends it (never inferred). */
+  reasoning?: string;
   toolCalls: ToolCall[];
   finishReason?: string | null;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
     totalTokens?: number;
+    reasoningTokens?: number;
     source: "provider" | "estimated";
   };
 }
@@ -39,11 +42,50 @@ export function supportedReasoningEfforts(provider: string, model: string, baseU
   return compatible.test(model) ? ["auto", "low", "medium", "high"] : ["auto"];
 }
 
+const officialOpenAI = (provider: string, baseUrl?: string) => {
+  const endpoint = baseUrl?.replace(/\/+$/, "");
+  return (provider === "openai" || provider === "custom") &&
+    (!endpoint || endpoint === "https://api.openai.com/v1");
+};
+
+const CONTEXT_WINDOWS: [RegExp, number][] = [
+  [/^gpt-4o(?:-mini)?$/, 128_000],
+  [/^gpt-4\.1(?:-mini|-nano)?$/, 1_047_576],
+  [/^gpt-5(?:\.[12])?(?:-mini|-nano)?$/, 400_000],
+  [/^(?:o3|o3-mini|o4-mini)$/, 200_000],
+];
+
+/** Published window of a model on the official OpenAI API. Unknown models return undefined. */
+export function contextWindowFor(provider: string, model: string, baseUrl?: string): number | undefined {
+  if (!officialOpenAI(provider, baseUrl)) return undefined;
+  const id = model.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  return CONTEXT_WINDOWS.find(([pattern]) => pattern.test(id))?.[1];
+}
+
 export type LLMRequestOptions = {
   reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
   onText?: (delta: string) => void | Promise<void>;
+  onReasoning?: (delta: string) => void | Promise<void>;
 };
+
+/** DeepSeek, Cloudflare and vLLM use `reasoning_content`; OpenRouter uses `reasoning`. */
+function reasoningText(message: any): string {
+  const value = message?.reasoning_content ?? message?.reasoning;
+  return typeof value === "string" ? value : "";
+}
+
+function readUsage(usage: any): LLMResult["usage"] {
+  if (!usage) return undefined;
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
+  return {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+    ...(typeof reasoningTokens === "number" ? { reasoningTokens } : {}),
+    source: "provider",
+  };
+}
 
 export interface LLMProvider {
   chat(
@@ -74,6 +116,9 @@ class OpenAIProvider implements LLMProvider {
       body: JSON.stringify({
         model,
         ...(options?.onText ? { stream: true } : {}),
+        // Only the official API is known to accept this; it adds token usage to the stream.
+        ...(options?.onText && officialOpenAI("openai", baseUrl)
+          ? { stream_options: { include_usage: true } } : {}),
         ...(effort && effort !== "auto" && supportedReasoningEfforts("openai", model, baseUrl).includes(effort)
           ? { reasoning_effort: effort } : {}),
         messages: messages.map((m) => ({
@@ -108,32 +153,32 @@ class OpenAIProvider implements LLMProvider {
       throw new Error(`Provider error ${res.status}: ${error}`);
     }
     if (options?.onText && res.body && res.headers.get("content-type")?.includes("text/event-stream")) {
-      return readChatStream(res.body, options.onText);
+      return readChatStream(res.body, options.onText, options.onReasoning);
     }
     const data: any = await res.json();
     const choice = data.choices?.[0] ?? {};
     const msg = choice.message ?? {};
+    const reasoning = reasoningText(msg);
     return {
       content: msg.content ?? "",
+      ...(reasoning ? { reasoning } : {}),
       toolCalls: (msg.tool_calls ?? []).map((tc: any) => ({
         id: tc.id,
         name: tc.function.name,
         arguments: parseToolArguments(tc.function.arguments),
       })),
       finishReason: choice.finish_reason ?? null,
-      usage: data.usage
-        ? {
-            inputTokens: data.usage.prompt_tokens,
-            outputTokens: data.usage.completion_tokens,
-            totalTokens: data.usage.total_tokens,
-            source: "provider" as const,
-          }
-        : undefined,
+      usage: readUsage(data.usage),
     };
   }
 }
 
-async function readChatStream(body: ReadableStream<Uint8Array>, onText: NonNullable<LLMRequestOptions["onText"]>): Promise<LLMResult> {
+async function readChatStream(
+  body: ReadableStream<Uint8Array>,
+  onText: NonNullable<LLMRequestOptions["onText"]>,
+  onReasoning?: LLMRequestOptions["onReasoning"],
+): Promise<LLMResult> {
+  let reasoning = "";
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const tools = new Map<number, { id: string; name: string; arguments: string }>();
@@ -153,18 +198,16 @@ async function readChatStream(body: ReadableStream<Uint8Array>, onText: NonNulla
     }
     const chunk = JSON.parse(data);
     if (chunk.error) throw new Error("Provider menghentikan stream jawaban.");
-    if (chunk.usage) {
-      usage = {
-        inputTokens: chunk.usage.prompt_tokens,
-        outputTokens: chunk.usage.completion_tokens,
-        totalTokens: chunk.usage.total_tokens,
-        source: "provider",
-      };
-    }
+    if (chunk.usage) usage = readUsage(chunk.usage);
     const choice = chunk.choices?.find((item: { index?: number }) => (item.index ?? 0) === 0);
     if (!choice) return;
     if (choice.finish_reason) finishReason = choice.finish_reason;
     const delta = choice.delta;
+    const thought = reasoningText(delta);
+    if (thought) {
+      reasoning += thought;
+      await onReasoning?.(thought);
+    }
     if (typeof delta?.content === "string" && delta.content) {
       content += delta.content;
       await onText(delta.content);
@@ -201,15 +244,16 @@ async function readChatStream(body: ReadableStream<Uint8Array>, onText: NonNulla
   }
 
   if (!doneMarker && !finishReason) throw new Error("Stream jawaban berakhir sebelum selesai.");
-  if (finishReason === "content_filter") return { content, toolCalls: [], finishReason, usage };
-  if (finishReason === "length") return { content, toolCalls: [], finishReason, usage };
+  const thought = reasoning ? { reasoning } : {};
+  if (finishReason === "content_filter") return { content, ...thought, toolCalls: [], finishReason, usage };
+  if (finishReason === "length") return { content, ...thought, toolCalls: [], finishReason, usage };
   const toolCalls = [...tools.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
     if (!call.id || !call.name) throw new Error("Panggilan tool pada stream tidak lengkap.");
     const args = JSON.parse(call.arguments || "{}");
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Argumen tool pada stream tidak valid.");
     return { id: call.id, name: call.name, arguments: args };
   });
-  return { content, toolCalls, finishReason, usage };
+  return { content, ...thought, toolCalls, finishReason, usage };
 }
 function parseToolArguments(value: string): Record<string, unknown> {
   const parsed = JSON.parse(value || "{}");

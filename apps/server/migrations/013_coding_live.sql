@@ -1,5 +1,5 @@
 ALTER TABLE coding_runs DROP CONSTRAINT IF EXISTS coding_runs_status_check;
-ALTER TABLE coding_runs ADD CONSTRAINT coding_runs_status_check CHECK (status IN ('running','completed','cancelled','failed','waiting'));
+ALTER TABLE coding_runs ADD CONSTRAINT coding_runs_status_check CHECK (status IN ('queued','running','retrying','waiting','waiting_input','paused','completed','failed','cancelled'));
 ALTER TABLE coding_runs ADD COLUMN IF NOT EXISTS continuation jsonb;
 ALTER TABLE shell_approvals ADD COLUMN IF NOT EXISTS run_id uuid REFERENCES coding_runs ON DELETE SET NULL;
 ALTER TABLE shell_approvals ADD COLUMN IF NOT EXISTS tool_call_id text;

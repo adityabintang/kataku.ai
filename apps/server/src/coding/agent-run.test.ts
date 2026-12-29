@@ -29,7 +29,7 @@ describe("coding agent loop", () => {
       model: "test-model",
       maxRounds: 3,
       runTool: async () => JSON.stringify({ error: { code: "approval_required" } }),
-      onEvent: (event) => events.push(event.type),
+      onEvent: (event) => event.type !== "usage" && events.push(event.type),
     });
 
     expect(result.status).toBe("completed");

@@ -1,37 +1,24 @@
+import type { RunEvent } from "@kataku/shared-types";
+import { estimateTokens } from "../agent-runtime/context";
 import type { LLMMessage, LLMProvider, ReasoningEffort, ToolCall, ToolDef } from "../llm";
-import { stripTerminalControls } from "../terminal";
+import {
+  builtinFailed,
+  commitFromOutput,
+  errorStack,
+  parseSources,
+  redact,
+  redactArgs,
+  redactRunText,
+} from "./activity";
 
 export type CodingRunStatus = "running" | "completed" | "cancelled" | "failed" | "waiting" | "waiting_input" | "paused" | "retrying" | "queued";
 
-export interface CodingRunEvent {
-  type: "started" | "tool_started" | "tool_finished" | "completed" | "cancelled" | "failed" | "waiting_input";
-  toolName?: string;
-  toolCallId?: string;
-  status?: string;
-  detail?: string;
-  output?: string;
-  exitCode?: number;
-  durationMs?: number;
-  error?: string;
-  at: string;
-}
+export type CodingRunEvent = RunEvent;
 
-const SECRET_PATTERNS: RegExp[] = [
-  /gh[pousr]_[A-Za-z0-9_]{20,}/g,
-  /github_pat_[A-Za-z0-9_]{20,}/g,
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /(authorization\s*:\s*)(?:bearer|basic)\s+\S+/gi,
-  /((?:api[_-]?key|token|password|secret)\s*[:=]\s*)\S+/gi,
-];
-
-export function redactRunText(value: string): string {
-  let out = stripTerminalControls(value);
-  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "$1[disembunyikan]");
-  return out;
-}
+export { redactRunText };
 
 function clip(value: string, max = 4000): string {
-  const text = redactRunText(value);
+  const text = redact(value);
   return text.length > max ? `${text.slice(0, max)}\n[output dipotong]` : text;
 }
 
@@ -99,12 +86,12 @@ export function summarizeToolOutput(output: string): {
       parsed.error && typeof parsed.error === "object"
         ? String((parsed.error as Record<string, unknown>).message ?? "")
         : "";
-    if (
-      typeof parsed.stdout === "string" &&
-      (parsed.stdout.trim() || typeof parsed.exitCode === "number")
-    ) {
+    const streams = [parsed.stdout, parsed.stderr]
+      .filter((value): value is string => typeof value === "string" && value !== "")
+      .join("\n");
+    if (streams.trim() || (typeof parsed.stdout === "string" && typeof parsed.exitCode === "number")) {
       return {
-        output: clip(parsed.stdout),
+        output: clip(streams),
         ...(typeof parsed.exitCode === "number" ? { exitCode: parsed.exitCode } : {}),
         ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
         ...(error ? { error: clip(error, 500) } : {}),
@@ -141,6 +128,9 @@ export interface CodingAgentLoopInput {
   onEvent?: (event: CodingRunEvent) => void;
   onModelWait?: () => Promise<void>;
   onModelText?: (delta: string) => Promise<void>;
+  onModelReasoning?: (delta: string) => Promise<void>;
+  /** Known context window of the model, attached to usage events. */
+  contextWindow?: number;
   onModelResult?: (result: Awaited<ReturnType<LLMProvider["chat"]>>, durationMs: number) => Promise<void>;
   onRoundComplete?: (messages: LLMMessage[], rounds: number) => Promise<void>;
 }
@@ -184,9 +174,19 @@ export async function runCodingAgentLoop(
     await input.onModelWait?.();
     const startedAt = Date.now();
     let pending = "";
+    let thought = "";
     let lastSent = 0;
+    let thoughtStarted: number | undefined;
+    let answerStarted: number | undefined;
     const flush = async () => {
-      if (!pending || !input.onModelText || aborted(input.signal)) return;
+      if (aborted(input.signal)) return;
+      if (thought && input.onModelReasoning) {
+        const text = redact(thought);
+        thought = "";
+        lastSent = Date.now();
+        await input.onModelReasoning(text);
+      }
+      if (!pending || !input.onModelText) return;
       const text = pending;
       pending = "";
       lastSent = Date.now();
@@ -202,12 +202,43 @@ export async function runCodingAgentLoop(
         reasoningEffort: input.reasoningEffort,
         signal: input.signal,
         onText: input.onModelText ? async (delta) => {
+          answerStarted ??= Date.now();
           pending += delta;
           if (Date.now() - lastSent >= 100 || pending.length >= 2048) await flush();
+        } : undefined,
+        onReasoning: input.onModelText ? async (delta) => {
+          thoughtStarted ??= Date.now();
+          thought += delta;
+          if (Date.now() - lastSent >= 100 || thought.length >= 2048) await flush();
         } : undefined,
       },
     );
     await flush();
+    if (result.reasoning?.trim()) {
+      emit(input, {
+        type: "reasoning",
+        text: clip(result.reasoning, 12_000),
+        // Timing is only known when the reasoning actually streamed.
+        ...(thoughtStarted ? { durationMs: (answerStarted ?? Date.now()) - thoughtStarted } : {}),
+      });
+    }
+    const reported = result.usage?.source === "provider" && result.usage.inputTokens !== undefined;
+    emit(input, {
+      type: "usage",
+      usage: {
+        model: input.model,
+        inputTokens: reported
+          ? result.usage!.inputTokens!
+          : estimateTokens(JSON.stringify(input.messages) + JSON.stringify(input.tools)),
+        outputTokens: reported
+          ? (result.usage!.outputTokens ?? 0)
+          : estimateTokens(result.content + (result.reasoning ?? "") + JSON.stringify(result.toolCalls)),
+        ...(result.usage?.reasoningTokens !== undefined
+          ? { reasoningTokens: result.usage.reasoningTokens } : {}),
+        estimated: !reported,
+        ...(input.contextWindow ? { contextWindow: input.contextWindow } : {}),
+      },
+    });
     await input.onModelResult?.(result, Date.now() - startedAt);
     return result;
   };
@@ -291,18 +322,23 @@ export async function runCodingAgentLoop(
         }
 
         toolEvents.push({ name: call.name, status: "running" });
+        const args = redactArgs(call.name, call.arguments);
         emit(input, {
           type: "tool_started",
           toolName: call.name,
           toolCallId: call.id,
           detail: clip(describeToolCall(call.name, call.arguments), 500),
+          ...(args ? { args } : {}),
         });
         let output: string;
         let failed = false;
+        let stack: string | undefined;
+        const calledAt = Date.now();
         try {
           output = await input.runTool(call);
         } catch (error) {
           failed = true;
+          stack = errorStack(error);
           output = JSON.stringify({
             ok: false,
             error: {
@@ -328,20 +364,26 @@ export async function runCodingAgentLoop(
             if (result.error?.code === "approval_required") return "approval_required";
             return result.ok === false ? "failed" : "done";
           } catch {
-            return "done";
+            return builtinFailed(call.name, output) ? "failed" : "done";
           }
         })();
         toolEvents[toolEvents.length - 1] = { name: call.name, status };
+        const awaitingShell = call.name === "run_shell_command" && !failed && !builtinFailed(call.name, output);
+        const sources = status === "done" ? parseSources(call.name, output) : [];
+        const commit = status === "done" ? commitFromOutput(call.name, output) : undefined;
         const summary = clarification ? {} : summarizeToolOutput(output);
         emit(input, {
           type: "tool_finished",
           toolName: call.name,
           toolCallId: call.id,
-          status,
+          status: awaitingShell ? "approval_required" : status,
           ...(summary.output ? { output: summary.output } : {}),
           ...(summary.exitCode !== undefined ? { exitCode: summary.exitCode } : {}),
-          ...(summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {}),
+          durationMs: summary.durationMs ?? Date.now() - calledAt,
           ...(summary.error ? { error: summary.error } : {}),
+          ...(stack ? { stack } : {}),
+          ...(sources.length ? { sources } : {}),
+          ...(commit ? { commit } : {}),
         });
         input.messages.push({
           role: "tool",
@@ -406,7 +448,8 @@ export async function runCodingAgentLoop(
       return { content: "Dihentikan.", messages: input.messages, toolEvents, rounds, status: "cancelled" };
     }
     const message = error instanceof Error ? error.message : String(error);
-    emit(input, { type: "failed", error: message });
+    const stack = errorStack(error);
+    emit(input, { type: "failed", error: clip(message, 2000), ...(stack ? { stack } : {}) });
     return {
       content: "Coding agent gagal dijalankan.",
       messages: input.messages,

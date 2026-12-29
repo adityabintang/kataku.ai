@@ -1,3 +1,5 @@
+import { type ChatMode, linkMessageArtifacts } from "../artifacts";
+import { setActiveLeaf } from "../branches";
 import { decryptSecret, encryptSecret, sha256 } from "../crypto";
 import { sql, withTenant } from "../db";
 import type { AgentCheckpointState, LeasedRun, TokenUsage } from "./types";
@@ -31,6 +33,12 @@ export async function enqueuePersistentRun(input: {
   content: string;
   source: "dashboard" | "telegram";
   initialState?: AgentCheckpointState;
+  mode?: ChatMode;
+  reasoningEffort?: string;
+  /** Start a new version: move the active leaf here before appending (null starts a new root). */
+  branchFrom?: string | null;
+  /** Retry: answer this stored message instead of inserting a copy. */
+  replyTo?: string;
 }): Promise<{ runId: string; messageId: string; created: boolean }> {
   return withTenant(input.organizationId, input.userId, async (tx) => {
     const conversations = await tx<any[]>`
@@ -65,10 +73,28 @@ export async function enqueuePersistentRun(input: {
       LIMIT 1`;
     if (active[0]) throw new ActiveRunConflictError(active[0].id);
 
-    const messages = await tx<any[]>`
-      INSERT INTO messages (conversation_id, role, content, source)
-      VALUES (${input.conversationId}, 'user', ${input.content}, ${input.source})
-      RETURNING id`;
+    if (input.branchFrom !== undefined) {
+      await setActiveLeaf(input.conversationId, input.branchFrom, tx);
+    }
+    const messages = input.replyTo
+      ? [{ id: input.replyTo }]
+      : await tx<any[]>`
+        INSERT INTO messages (conversation_id, role, content, source, chat_mode, reasoning_effort)
+        VALUES (${input.conversationId}, 'user', ${input.content}, ${input.source},
+          ${input.mode ?? null}, ${input.reasoningEffort ?? null})
+        RETURNING id`;
+    if (!input.replyTo) {
+      await linkMessageArtifacts(
+        tx,
+        { orgId: input.organizationId, userId: input.userId },
+        messages[0].id,
+        "reference",
+        input.initialState?.referenceRevisionIds ?? [],
+      );
+    }
+    if (input.mode) {
+      await tx`UPDATE conversations SET chat_mode=${input.mode}, updated_at=now() WHERE id=${input.conversationId}`;
+    }
     const runs = await tx<any[]>`
       INSERT INTO coding_runs (
         organization_id, agent_id, conversation_id, user_id, status, request_id,

@@ -1,0 +1,1 @@
+- [Testing chat without provider keys](local-chat-testing.md) — throwaway Postgres plus a scripted OpenAI-compatible server via custom base URL; test both agent paths

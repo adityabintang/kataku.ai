@@ -1,3 +1,4 @@
+import { parseGitShow } from "../activity";
 import { describeChanges, type Contents } from "../changes";
 import { streamCommand } from "../session";
 import {
@@ -359,7 +360,20 @@ export class DaytonaWorkspace implements CodingWorkspace {
       const out = sanitizeOutput(res.result ?? "");
       if (res.exitCode !== 0)
         return toolError("invalid_input", out.text || "Tidak ada perubahan untuk di-commit.");
-      return { ok: true, stdout: out.text, durationMs: Date.now() - started };
+      // Structured details for the chat commit card. The commit already exists if this fails.
+      const show = await this.run(
+        "git -c core.quotepath=off show --no-renames --format=%H%x1f%h%x1f%an%x1f%aI%x1f%s --numstat HEAD && echo ---- && git -c core.quotepath=off show --no-renames --format= --name-status HEAD",
+        ROOT,
+        30_000,
+        opts?.signal,
+      ).catch(() => undefined);
+      const commit = show?.exitCode === 0 ? parseGitShow(show.result ?? "") : undefined;
+      return {
+        ok: true,
+        stdout: out.text,
+        durationMs: Date.now() - started,
+        ...(commit ? { data: { commit } } : {}),
+      };
     } catch (err) {
       return errorFrom(err);
     }

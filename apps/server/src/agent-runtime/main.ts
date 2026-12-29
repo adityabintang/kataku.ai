@@ -9,7 +9,7 @@ if (!agentRuntimeConfig.enabled) {
   process.exit(1);
 }
 
-const worker = new PersistentAgentWorker(async (run, checkpoint, signal) => {
+export const worker = new PersistentAgentWorker(async (run, checkpoint, signal) => {
   const rows = await sql<any[]>`
     SELECT agent.*, coding.status
     FROM coding_runs coding
@@ -38,6 +38,10 @@ const worker = new PersistentAgentWorker(async (run, checkpoint, signal) => {
       )
     : [];
 
+  const [queued] = await sql<any[]>`
+    SELECT payload->>'messageId' AS message_id FROM coding_run_events
+    WHERE run_id=${run.id} AND kind='queued' ORDER BY seq LIMIT 1`;
+
   await chatWithAgent({
     orgId: run.organizationId,
     userId: run.userId,
@@ -50,6 +54,7 @@ const worker = new PersistentAgentWorker(async (run, checkpoint, signal) => {
     resume,
     existingRunId: run.id,
     skipUserMessage: true,
+    replyTo: queued?.message_id ?? undefined,
     references,
     signal,
     deferFailureToWorker: true,

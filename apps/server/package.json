@@ -12,6 +12,7 @@
     "db:migrate": "bun src/migrate.ts",
     "test": "bun test",
     "smoke:artifacts": "bun src/smoke-artifacts.ts",
+    "smoke:chat": "bun src/smoke-chat.ts",
     "smoke:daytona": "bun src/coding/smoke-daytona.ts",
     "setup:frontend-snapshot": "bun src/coding/setup-frontend-snapshot.ts",
     "smoke:workspace": "bun src/coding/smoke-workspace.ts"

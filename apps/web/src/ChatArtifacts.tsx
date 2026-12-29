@@ -39,24 +39,6 @@ export async function uploadArtifact(file: File, orgId: string, name = file.name
   return result.artifact;
 }
 
-export function ArtifactCards({ artifacts, open }: { artifacts: Artifact[]; open: (artifact: Artifact) => void }) {
-  return (
-    <ul className="artifact-cards" aria-label="Artifact keluaran">
-      {artifacts.map((artifact) => (
-        <li key={artifact.revisionId}>
-          <button type="button" className="artifact-row" onClick={() => open(artifact)}>
-            <ArtifactIcon kind={artifact.kind} />
-            <span className="artifact-details">
-              <strong>{artifact.name}</strong>
-              <span>{artifact.kind === "document" ? "Dokumen" : "Kode"} · Versi {artifact.version}</span>
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function ArtifactIcon({ kind }: { kind: ArtifactKind }) {
   const Icon = kind === "document" ? FileText : Code;
   return <Icon size={17} aria-hidden="true" />;

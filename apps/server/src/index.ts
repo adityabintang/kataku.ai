@@ -9,14 +9,26 @@ import { ActiveRunConflictError, enqueuePersistentRun, resumeRun, requestStop } 
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
 import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
+import {
+  activeLeaf,
+  activePath,
+  busyMessage,
+  waitForStoppingRun,
+  conversationBusy,
+  latestLeaf,
+  setActiveLeaf,
+  treeNodes,
+  versionsFor,
+  visibleRuns,
+} from "./branches";
 import { getOwnedAgent, isOrgOwner, requireAuth, requireOrg } from "./auth";
 import { decideCoding,stopApproval } from "./coding/approval";
 import { projectRoutes } from "./coding/project-routes";
 import { config, smtpEnabled } from "./config";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
 import { sql } from "./db";
-import { chatWithAgent, mapAgent, mapMessage, stopRun } from "./engine";
-import { supportedReasoningEfforts, type ReasoningEffort } from "./llm";
+import { chatWithAgent, isRunning, mapAgent, mapMessage, stopRun } from "./engine";
+import { contextWindowFor, supportedReasoningEfforts, type ReasoningEffort } from "./llm";
 import { normalizeMarkdownAnswer } from "./markdown";
 import { sendMail } from "./mailer";
 import {
@@ -894,11 +906,71 @@ app.get("/api/conversations/:id/messages", requireAuth, async (c) => {
   >`SELECT cv.* FROM conversations cv JOIN organization_members m ON m.organization_id=cv.organization_id
     AND m.user_id=cv.user_id WHERE cv.id=${c.req.param("id")!} AND cv.user_id=${u.id} LIMIT 1`;
   if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
-  const rows = await sql<
-    any[]
-  >`SELECT * FROM messages WHERE conversation_id=${conv[0].id} ORDER BY created_at`;
-  const links = await loadMessageArtifacts({ orgId: conv[0].organization_id, userId: u.id }, rows.map((row) => row.id));
-  return c.json({ messages: rows.map((row) => ({ ...mapMessage(row), ...links.get(row.id) })) });
+  return c.json(await conversationView(conv[0], u.id));
+});
+
+/** The active version of a conversation, with the other versions of each message. */
+async function conversationView(conversation: any, userId: string) {
+  const rows = await activePath(conversation.id);
+  const nodes = await treeNodes(conversation.id);
+  const path = rows.map((row) => row.id as string);
+  const versions = versionsFor(nodes, path);
+  const links = await loadMessageArtifacts({ orgId: conversation.organization_id, userId }, path);
+  const leaf = path.at(-1);
+  // Messages below the leaf exist only after a checkpoint restore.
+  const later = leaf ? nodes.filter((node) => node.parentId === leaf) : [];
+  return {
+    messages: rows.map((row) => ({
+      ...mapMessage(row),
+      ...links.get(row.id),
+      ...(versions.has(row.id) ? { versions: versions.get(row.id) } : {}),
+    })),
+    continuation: later.length ? { count: later.length, messageId: later.at(-1)!.id } : null,
+  };
+}
+
+async function ownedConversation(c: any) {
+  const id = c.req.param("id");
+  if (!z.uuid().safeParse(id).success) return undefined;
+  const [conversation] = await sql<any[]>`
+    SELECT * FROM conversations
+    WHERE id=${id} AND user_id=${c.get("user").id} AND organization_id=${c.get("orgId")}`;
+  return conversation;
+}
+
+const stopWaitMs = agentRuntimeConfig.heartbeatMs + 5_000;
+const messageChoice = z.object({ messageId: z.uuid().transform((id) => id.toLowerCase()) });
+
+app.post("/api/conversations/:id/branch", requireAuth, requireOrg, async (c) => {
+  const b = parse(messageChoice, await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const conversation = await ownedConversation(c);
+  if (!conversation) return c.json({ error: "Percakapan tidak ditemukan." }, 404);
+  const nodes = await treeNodes(conversation.id);
+  if (!nodes.some((node) => node.id === b.messageId)) return c.json({ error: "Versi pesan tidak ditemukan." }, 404);
+  await waitForStoppingRun(conversation.id, stopWaitMs);
+  if (await conversationBusy(conversation.id, isRunning(conversation.agent_id, conversation.user_id))) {
+    return c.json({ error: busyMessage }, 409);
+  }
+  await setActiveLeaf(conversation.id, latestLeaf(nodes, b.messageId));
+  return c.json(await conversationView(conversation, conversation.user_id));
+});
+
+// Restoring a checkpoint only rewinds the conversation. Files and executed actions stay as they are.
+app.post("/api/conversations/:id/restore", requireAuth, requireOrg, async (c) => {
+  const b = parse(messageChoice, await c.req.json().catch(() => null));
+  if (!b) return bad(c);
+  const conversation = await ownedConversation(c);
+  if (!conversation) return c.json({ error: "Percakapan tidak ditemukan." }, 404);
+  const path = await activePath(conversation.id);
+  const target = path.find((message) => message.id === b.messageId);
+  if (!target || target.role !== "assistant") return c.json({ error: "Checkpoint tidak ditemukan." }, 404);
+  await waitForStoppingRun(conversation.id, stopWaitMs);
+  if (await conversationBusy(conversation.id, isRunning(conversation.agent_id, conversation.user_id))) {
+    return c.json({ error: busyMessage }, 409);
+  }
+  await setActiveLeaf(conversation.id, target.id);
+  return c.json(await conversationView(conversation, conversation.user_id));
 });
 app.patch("/api/conversations/:id", requireAuth, async (c) => {
   const b = parse(
@@ -945,6 +1017,8 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
   const b = parse(
     z.object({
       agentId: z.uuid(), content: z.string().min(1), retry: z.boolean().optional(),
+      retryMessageId: z.uuid().transform((id) => id.toLowerCase()).optional(),
+      editMessageId: z.uuid().transform((id) => id.toLowerCase()).optional(),
       conversationId: z.uuid().optional(),
       mode: z.enum(["plan", "agent"]).optional(),
       references: z.array(z.uuid().transform((id) => id.toLowerCase())).max(artifactReferenceLimit).optional(),
@@ -967,28 +1041,52 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
   let reasoningEffort: ReasoningEffort | undefined = b.reasoningEffort;
   let revisionIds = [...new Set<string>(b.references ?? [])];
   let conversationId = b.conversationId;
-  if (b.retry || content.trim() === "/retry") {
-    const last = await sql<
-      any[]
-    >`SELECT m.id,m.conversation_id,m.content,m.chat_mode,m.reasoning_effort
-      FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
-      WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} AND cv.organization_id=${c.get("orgId")} AND m.role='user'
-        ${b.conversationId ? sql`AND cv.id=${b.conversationId}` : sql`AND NOT EXISTS (
-          SELECT 1 FROM coding_projects p WHERE p.conversation_id=cv.id
-        )`} ORDER BY m.created_at DESC LIMIT 1`;
-    if (!last[0]) return c.json({ error: "Nothing to retry" }, 400);
-    content = last[0].content;
-    conversationId = last[0].conversation_id;
-    mode = last[0].chat_mode ?? undefined;
-    reasoningEffort = last[0].reasoning_effort ?? undefined;
-    const links = await loadMessageArtifacts({ orgId: c.get("orgId"), userId: u.id }, [last[0].id]);
-    revisionIds = links.get(last[0].id)?.references.map((ref) => ref.revisionId) ?? [];
+  // Retry and prompt edits create a new version next to the old one; nothing is overwritten.
+  const retrying = Boolean(b.retry || b.retryMessageId || content.trim() === "/retry");
+  let branchFrom: string | null | undefined;
+  let replyTo: string | undefined;
+  const scope = { orgId: c.get("orgId"), userId: u.id };
+  const originalReferences = async (messageId: string) =>
+    (await loadMessageArtifacts(scope, [messageId])).get(messageId)?.references.map((ref) => ref.revisionId) ?? [];
+  if (retrying) {
+    if (!conversationId) {
+      const [latest] = await sql<any[]>`
+        SELECT cv.id FROM conversations cv
+        WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} AND cv.organization_id=${c.get("orgId")}
+          AND NOT EXISTS (SELECT 1 FROM coding_projects p WHERE p.conversation_id=cv.id)
+        ORDER BY cv.updated_at DESC LIMIT 1`;
+      conversationId = latest?.id;
+    }
+    const path = conversationId ? await activePath(conversationId) : [];
+    const index = b.retryMessageId ? path.findIndex((message) => message.id === b.retryMessageId) : path.length - 1;
+    const target = path.slice(0, index + 1).reverse().find((message) => message.role === "user");
+    if (!target) return c.json({ error: "Tidak ada pesan yang bisa dicoba lagi." }, 400);
+    content = target.content;
+    mode = target.chat_mode ?? b.mode;
+    reasoningEffort = target.reasoning_effort ?? undefined;
+    const config = agent.model_config ?? {};
+    if (reasoningEffort && !supportedReasoningEfforts(config.provider ?? "custom", config.model ?? "", config.baseUrl).includes(reasoningEffort)) {
+      reasoningEffort = undefined;
+    }
+    revisionIds = await originalReferences(target.id);
+    branchFrom = target.id;
+    replyTo = target.id;
+  } else if (b.editMessageId) {
+    const path = conversationId ? await activePath(conversationId) : [];
+    const target = path.find((message) => message.id === b.editMessageId && message.role === "user");
+    if (!target) return c.json({ error: "Pesan yang diubah tidak ditemukan." }, 404);
+    if (b.references === undefined) revisionIds = await originalReferences(target.id);
+    branchFrom = target.parent_id ?? null;
+  }
+  if (conversationId) await waitForStoppingRun(conversationId, stopWaitMs);
+  if (branchFrom !== undefined && conversationId &&
+    await conversationBusy(conversationId, isRunning(agent.id, u.id))) {
+    return c.json({ error: busyMessage }, 409);
   }
   const cfg = agent.model_config ?? {};
   if (reasoningEffort && !supportedReasoningEfforts(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl).includes(reasoningEffort)) {
     return c.json({ error: "Model aktif tidak mendukung pilihan reasoning tersebut." }, 400);
   }
-  const scope = { orgId: c.get("orgId"), userId: u.id };
   let references: Awaited<ReturnType<typeof loadArtifactReferences>>;
   try {
     references = await loadArtifactReferences(scope, revisionIds);
@@ -1015,6 +1113,10 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
         requestId,
         content,
         source: "dashboard",
+        mode,
+        reasoningEffort,
+        branchFrom,
+        replyTo,
         initialState: {
           objective: content,
           messages: [],
@@ -1040,17 +1142,29 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
       202,
     );
   }
-  const result = await chatWithAgent({
-    ...scope,
-    agent,
-    content,
-    source: "dashboard",
-    channelRole: "owner",
-    conversationId,
-    mode,
-    references,
-    reasoningEffort,
-  });
+  const previousLeaf = branchFrom !== undefined && conversationId ? await activeLeaf(conversationId) : null;
+  if (branchFrom !== undefined && conversationId) await setActiveLeaf(conversationId, branchFrom);
+  let result: Awaited<ReturnType<typeof chatWithAgent>>;
+  try {
+    result = await chatWithAgent({
+      ...scope,
+      agent,
+      content,
+      source: "dashboard",
+      channelRole: "owner",
+      conversationId,
+      mode,
+      references,
+      reasoningEffort,
+      replyTo,
+    });
+  } catch (error) {
+    // Nothing was appended to the new branch, so put the previous version back on screen.
+    if (branchFrom !== undefined && conversationId && await activeLeaf(conversationId) === branchFrom) {
+      await setActiveLeaf(conversationId, previousLeaf);
+    }
+    throw error;
+  }
   return c.json({
     conversation: result.conversation,
     message: result.message,
@@ -1063,7 +1177,10 @@ app.get("/api/agents/:id/chat-options", requireAuth, requireOrg, async (c) => {
   const agent = await getOwnedAgent(c.get("user").id, c.get("orgId"), c.req.param("id")!);
   if (!agent) return c.json({ error: "Agent not found" }, 404);
   const cfg = agent.model_config ?? {};
-  return c.json({ reasoningEfforts: supportedReasoningEfforts(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl) });
+  return c.json({
+    reasoningEfforts: supportedReasoningEfforts(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl),
+    contextWindow: contextWindowFor(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl) ?? null,
+  });
 });
 app.post("/api/chat/stop", requireAuth, requireOrg, async (c) => {
   const b: any = await c.req.json().catch(() => ({}));
@@ -1080,14 +1197,15 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
     SELECT id, conversation_id, agent_id, status, rounds, workspace_id, events, error,
            created_at, updated_at, completed_at, assistant_message_id, retry_at,
            last_progress_at, completion_reason, failure_code, checkpoint_version,
-           compaction_count, recovery_count
+           compaction_count, recovery_count, prompt_message_id
     FROM coding_runs
     WHERE conversation_id=${c.req.param("id")!}
       AND organization_id=${c.get("orgId")}
       AND user_id=${c.get("user").id}
     ORDER BY created_at`;
+  const visible = await visibleRunRows(c.req.param("id")!, rows);
   return c.json({
-    runs: rows.map((r) => ({
+    runs: visible.map((r) => ({
       id: r.id,
       conversationId: r.conversation_id,
       agentId: r.agent_id,
@@ -1100,6 +1218,7 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
       updatedAt: r.updated_at,
       completedAt: r.completed_at,
       assistantMessageId: r.assistant_message_id ?? null,
+      promptMessageId: r.prompt_message_id ?? null,
       retryAt: r.retry_at,
       lastProgressAt: r.last_progress_at,
       completionReason: r.completion_reason,
@@ -1111,6 +1230,17 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
     })),
   });
 });
+
+/** Runs of the active version only; runs of other versions stay stored. */
+async function visibleRunRows(conversationId: string, rows: any[]) {
+  const path = new Set<string>((await activePath(conversationId)).map((message) => message.id));
+  const ids = new Set(visibleRuns(rows.map((row) => ({
+    id: row.id as string,
+    assistantMessageId: row.assistant_message_id as string | null,
+    promptMessageId: row.prompt_message_id as string | null,
+  })), path).map((run) => run.id));
+  return rows.filter((row) => ids.has(row.id));
+}
 
 app.get("/api/coding-runs/:id/events", requireAuth, requireOrg, async (c) => {
   const rows = await sql<any[]>`
@@ -1357,7 +1487,17 @@ app.get("/api/conversations/:id/shell-approvals", requireAuth, requireOrg, async
   const rows = await sql<
     any[]
   >`SELECT * FROM shell_approvals WHERE conversation_id=${conv[0].id} ORDER BY created_at DESC`;
-  return c.json({ approvals: rows.map(mapShellApproval) });
+  const path = new Set<string>((await activePath(conv[0].id)).map((message) => message.id));
+  const runs = await sql<any[]>`SELECT id, assistant_message_id, prompt_message_id FROM coding_runs
+    WHERE conversation_id=${conv[0].id} ORDER BY created_at`;
+  const visible = new Set((await visibleRunRows(conv[0].id, runs)).map((run) => run.id));
+  return c.json({
+    approvals: rows
+      .filter((row) => row.run_id
+        ? visible.has(row.run_id)
+        : !row.prompt_message_id || path.has(row.prompt_message_id))
+      .map(mapShellApproval),
+  });
 });
 
 app.post("/api/shell-approvals/:id/stop",requireAuth,requireOrg,async c=>{
@@ -1604,7 +1744,7 @@ startScheduler();
 export default {
   port: config.port,
   fetch(request: Request, server?: Bun.Server<undefined>) {
-    if (request.method === "POST" && /^\/api\/(?:chat|agents\/[^/]+\/projects|shell-approvals\/[^/]+\/decide|conversations\/[^/]+\/preview)$/.test(new URL(request.url).pathname)) {
+    if (request.method === "POST" && /^\/api\/(?:chat|agents\/[^/]+\/projects|shell-approvals\/[^/]+\/decide|conversations\/[^/]+\/(?:preview|branch|restore))$/.test(new URL(request.url).pathname)) {
       server?.timeout(request, 255);
     }
     return app.fetch(request);

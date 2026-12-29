@@ -1,8 +1,7 @@
-import {useLive,ApprovalDiff,TerminalLog,Diff,currentLiveAnswer} from "./CodingLive";
+import { currentLiveAnswer, useLive } from "./CodingLive";
 import type { Agent } from "@kataku/shared-types";
 import {
   ArrowLeft,
-  ArrowUp,
   BookOpen,
   Check,
   ChevronDown,
@@ -20,7 +19,6 @@ import {
   Pencil,
   Pin,
   Plus,
-  RotateCcw,
   ScrollText,
   Search,
   Settings2,
@@ -30,8 +28,6 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api, getOrgId, setOrgId } from "./api";
 import Brand from "./Brand";
 import Docs from "./Docs";
@@ -39,10 +35,16 @@ import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
 import LogoMark from "./LogoMark";
 import ProjectPanel, { useCodingProject } from "./ProjectPanel";
-import ChatActivity, { type CodingRun } from "./ChatActivity";
-import { groupTranscript } from "./chatTranscript";
+import ChatThread from "./chat/ChatThread";
+import { Context } from "./chat/agent-state";
+import { Attachment as AttachmentChip, ModelSelector, PromptInput } from "./chat/composer";
+import { FENCE } from "./chat/message-text";
+import { formatBytes } from "./chat/primitives";
+import { ACTIVE_STATUSES, type Approval, type CodingRun, latestUsage } from "./chat/run-view";
+import { MessageScroller } from "./chat/thread";
+import "./chat/chat.css";
 import {
-  ArtifactCards, ArtifactDialog, artifactContextLimit, artifactExtensions, artifactFileLimit,
+  ArtifactDialog, artifactContextLimit, artifactExtensions, artifactFileLimit,
   reasoningLabels, uploadArtifact, type Artifact, type ChatMode, type ReasoningEffort,
 } from "./ChatArtifacts";
 
@@ -376,58 +378,9 @@ function Auth({
   );
 }
 
-const answerComponents: Components = {
-  h1: ({ children }) => <h3 className="answer-h">{children}</h3>,
-  h2: ({ children }) => <h3 className="answer-h">{children}</h3>,
-  h3: ({ children }) => <h3 className="answer-h">{children}</h3>,
-  h4: ({ children }) => <h4 className="answer-h4">{children}</h4>,
-  h5: ({ children }) => <h4 className="answer-h4">{children}</h4>,
-  h6: ({ children }) => <h4 className="answer-h4">{children}</h4>,
-  a: ({ href, children }) => {
-    const external = !!href && /^https?:\/\//i.test(href);
-    return (
-      <a
-        className="answer-link"
-        href={href}
-        {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})}
-      >
-        {children}
-      </a>
-    );
-  },
-  pre: ({ children }) => <pre className="answer-pre">{children}</pre>,
-  code: ({ className, children }) => (
-    <code className={className ? `answer-code-block ${className}` : "answer-code"}>{children}</code>
-  ),
-  table: ({ children }) => (
-    <div className="answer-table-wrap">
-      <table className="answer-table">{children}</table>
-    </div>
-  ),
-  input: ({ checked, ...props }) => (
-    <input {...props} type="checkbox" checked={!!checked} readOnly className="answer-checkbox" />
-  ),
-};
-
-function AnswerMarkdown({ text }: { text: string }) {
-  return (
-    <div className="answer-md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={answerComponents} skipHtml>
-        {text}
-      </ReactMarkdown>
-    </div>
-  );
-}
-
 const TEXT_EXTENSIONS = artifactExtensions;
 const MAX_FILE_BYTES = artifactFileLimit;
 const MAX_TOTAL_BYTES = artifactContextLimit;
-const FENCE = "````";
-const ATTACHMENT_RE = new RegExp(
-  `\\n\\n\\[lampiran: ([^\\]\\n]+)\\]\\n${FENCE}\\n[\\s\\S]*?\\n${FENCE}`,
-  "g",
-);
-
 type Attachment = {
   id: string;
   kind: "file" | "folder" | "repo";
@@ -444,284 +397,8 @@ type Attachment = {
   artifacts?: Artifact[];
 };
 
-function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toLocaleString("id-ID", { maximumFractionDigits: 1 })} MB`;
-}
 function isReadable(file: File) {
   return TEXT_EXTENSIONS.includes(file.name.split(".").pop()?.toLowerCase() ?? "");
-}
-
-/** Memisahkan pesan pengguna dari server menjadi skill, teks, dan nama lampiran. */
-function parseUserMessage(content: string, skillNames: string[]) {
-  const attachments: string[] = [];
-  let rest = content.replace(ATTACHMENT_RE, (_m, name: string) => {
-    attachments.push(name);
-    return "";
-  });
-  let skill: string | null = null;
-  const explicit = rest.match(/^\/skill\s+([\w-]+)\s*/i);
-  const direct = rest.match(/^\/([\w-]+)\s*/);
-  const m = explicit ?? (direct && skillNames.includes(direct[1].toLowerCase()) ? direct : null);
-  if (m && (explicit || skillNames.includes(m[1].toLowerCase()))) {
-    skill = m[1].toLowerCase();
-    rest = rest.slice(m[0].length);
-  }
-  const grouped: string[] = [];
-  const folders = new Map<string, number>();
-  for (const name of attachments) {
-    if (name.startsWith("github:")) {
-      grouped.push(name);
-      continue;
-    }
-    const slash = name.indexOf("/");
-    if (slash > 0) {
-      const folder = name.slice(0, slash);
-      if (!folders.has(folder)) grouped.push(folder);
-      folders.set(folder, (folders.get(folder) ?? 0) + 1);
-    } else grouped.push(name);
-  }
-  return {
-    skill,
-    attachments: grouped.map((n) => (folders.has(n) ? `${n}/ (${folders.get(n)} file)` : n)),
-    text: rest.trim(),
-  };
-}
-
-function ModelPicker({
-  agent,
-  onSaved,
-  onOpenSettings,
-}: {
-  agent: Any;
-  onSaved: (a: Any) => void;
-  onOpenSettings: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [models, setModels] = useState<string[] | null>(null);
-  const [catalogAvailable, setCatalogAvailable] = useState(true);
-  const [connectedFlag, setConnectedFlag] = useState<boolean | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadErr, setLoadErr] = useState("");
-  const [savingId, setSavingId] = useState<string | null>(null);
-  const [saveErr, setSaveErr] = useState("");
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const current: string = agent?.modelConfig?.model ?? "";
-
-  const load = useCallback(async () => {
-    if (!agent) return;
-    setLoading(true);
-    setLoadErr("");
-    try {
-      const d = await api(`/api/agents/${agent.id}/models`);
-      setModels(Array.isArray(d.models) ? d.models : []);
-      setConnectedFlag(d.connected === true);
-      setCatalogAvailable(d.catalogAvailable !== false);
-    } catch (e: any) {
-      setModels([]);
-      setConnectedFlag(null);
-      setLoadErr(e.message ?? "Gagal memuat daftar model.");
-    } finally {
-      setLoading(false);
-    }
-  }, [agent]);
-
-  useEffect(() => {
-    if (!open) return;
-    if (models === null && !loading) load();
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (panelRef.current?.contains(t) || btnRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setOpen(false);
-        btnRef.current?.focus();
-        return;
-      }
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const items = Array.from(
-          panelRef.current?.querySelectorAll<HTMLElement>('[role="option"]:not([disabled])') ?? [],
-        );
-        if (items.length === 0) return;
-        e.preventDefault();
-        const i = items.indexOf(document.activeElement as HTMLElement);
-        const next =
-          e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
-        items[next].focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, models, loading, load]);
-
-  async function pick(id: string) {
-    if (!agent || savingId) return;
-    if (id === current) {
-      setOpen(false);
-      btnRef.current?.focus();
-      return;
-    }
-    setSavingId(id);
-    setSaveErr("");
-    try {
-      const d = await api(`/api/agents/${agent.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ modelConfig: { ...agent.modelConfig, model: id } }),
-      });
-      onSaved(d.agent);
-      setOpen(false);
-      btnRef.current?.focus();
-    } catch (e: any) {
-      setSaveErr(e.message ?? "Gagal menyimpan model.");
-    } finally {
-      setSavingId(null);
-    }
-  }
-
-  const connected = Boolean(agent?.modelConfig?.baseUrl) && connectedFlag !== false;
-  const list = models ?? [];
-  const shown = current && !list.includes(current) ? [current, ...list] : list;
-  return (
-    <>
-      <button
-        type="button"
-        ref={btnRef}
-        className="composer-model"
-        disabled={!agent}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls="model-listbox"
-        title={current ? `Model aktif: ${current}` : "Pilih model"}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {current || "Pilih model"}
-        <ChevronDown size={13} aria-hidden="true" />
-      </button>
-      {open && agent && (
-        <div className="model-panel" ref={panelRef}>
-          <div className="model-panel-head">
-            <strong>Model terhubung</strong>
-            <span>{agent.modelConfig.providerName || "Custom"}</span>
-          </div>
-          {!connected ? (
-            <>
-              <p className="empty-note">
-                {connectedFlag === false && agent?.modelConfig?.baseUrl
-                  ? "Kunci API belum tersimpan untuk agent ini. Simpan kunci API di Pengaturan dulu."
-                  : "Provider belum dihubungkan. Isi URL provider dan kunci API di Pengaturan dulu."}
-              </p>
-              <button
-                type="button"
-                className="model-settings-link"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings();
-                }}
-              >
-                Buka Pengaturan provider
-              </button>
-            </>
-          ) : loading || models === null ? (
-            <p className="empty-note" role="status">
-              Memuat daftar model...
-            </p>
-          ) : loadErr ? (
-            <>
-              <p className="error" role="alert">
-                {loadErr}
-              </p>
-              <div className="row">
-                <button
-                  type="button"
-                  className="small"
-                  onClick={() => {
-                    setModels(null);
-                    load();
-                  }}
-                >
-                  Coba lagi
-                </button>
-                <button
-                  type="button"
-                  className="ghost small"
-                  onClick={() => {
-                    setOpen(false);
-                    onOpenSettings();
-                  }}
-                >
-                  Buka Pengaturan
-                </button>
-              </div>
-            </>
-          ) : shown.length === 0 ? (
-            <>
-              <p className="empty-note">
-                Provider terhubung, tapi belum ada model yang dipilih. Isi ID model manual di
-                Pengaturan.
-              </p>
-              <button
-                type="button"
-                className="model-settings-link"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings();
-                }}
-              >
-                Buka Pengaturan provider
-              </button>
-            </>
-          ) : (
-            <div className="model-list" role="listbox" id="model-listbox" aria-label="Pilih model">
-              {shown.map((id) => {
-                const active = id === current;
-                return (
-                  <button
-                    type="button"
-                    key={id}
-                    role="option"
-                    aria-selected={active}
-                    className={`model-row${active ? " active" : ""}`}
-                    disabled={savingId !== null}
-                    onClick={() => pick(id)}
-                  >
-                    <span className="model-row-name">{id}</span>
-                    {savingId === id ? (
-                      <span className="model-row-state">Menyimpan...</span>
-                    ) : active ? (
-                      <Check size={15} aria-hidden="true" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {saveErr && (
-            <span className="error" role="alert">
-              {saveErr}
-            </span>
-          )}
-          {!catalogAvailable && models !== null && !loadErr && connected && (
-            <p className="empty-note">
-              Provider ini tidak menyediakan daftar model, jadi yang tampil adalah model dari
-              Pengaturan.
-            </p>
-          )}
-          <div className="model-panel-foot">
-            <span>Model tersimpan ke agent ini dan langsung dipakai untuk chat.</span>
-          </div>
-        </div>
-      )}
-    </>
-  );
 }
 
 function Dashboard({
@@ -739,6 +416,12 @@ function Dashboard({
   const [agent, setAgent] = useState<Any>(null);
   const [convs, setConvs] = useState<Any[]>([]);
   const [msgs, setMsgs] = useState<Any[]>([]);
+  const [continuation, setContinuation] = useState<{ count: number; messageId: string } | null>(null);
+  const [anchorToken, setAnchorToken] = useState(0);
+  const applyView = useCallback((view: Any) => {
+    setMsgs(view.messages ?? []);
+    setContinuation(view.continuation ?? null);
+  }, []);
   const [input, setInput] = useState("");
   const [err, setErr] = useState("");
   const [members, setMembers] = useState<Any[]>([]);
@@ -751,13 +434,12 @@ function Dashboard({
   const [codingRuns, setCodingRuns] = useState<CodingRun[]>([]);
   const [activeRuns, setActiveRuns] = useState<CodingRun[]>([]);
   const [runActionId, setRunActionId] = useState<string | null>(null);
-  const [shellApprovals, setShellApprovals] = useState<Any[]>([]);
+  const [shellApprovals, setShellApprovals] = useState<Approval[]>([]);
   const [shellNotice, setShellNotice] = useState("");
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [newOrgName, setNewOrgName] = useState("");
   const [newAgentName, setNewAgentName] = useState("");
   const [sending, setSending] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<"agents" | "chat">("chat");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
@@ -801,13 +483,11 @@ function Dashboard({
   const liveAnswer = currentLiveAnswer(live);
   const finalMessageId = [...live].reverse().find((event) => event.kind.startsWith("run.") && event.payload.messageId)?.payload.messageId;
   const missingFinalMessage = finalMessageId && !msgs.some((message) => message.id === finalMessageId);
-  const answerDraft = liveAnswer?.messageId && msgs.some((message) => message.id === liveAnswer.messageId)
-    ? "" : liveAnswer?.text ?? "";
   useEffect(() => {
     if (!activeConvId || !missingFinalMessage || sending || decidingId) return;
     const controller = new AbortController();
     api(`/api/conversations/${activeConvId}/messages`, { signal: controller.signal, headers: { "X-Organization-Id": orgId } })
-      .then((response) => { if (!controller.signal.aborted) setMsgs(response.messages); })
+      .then((response) => { if (!controller.signal.aborted) applyView(response); })
       .catch(() => undefined);
     return () => controller.abort();
   }, [activeConvId, missingFinalMessage, finalMessageId, sending, decidingId, orgId]);
@@ -837,42 +517,32 @@ function Dashboard({
   useEffect(()=>{
     if(autoPreview)setProjectPanelOpen(true);
   },[autoPreview]);
-  function activity(run:CodingRun){
-    const events=live.filter(e=>e.runId===run.id);
-    const decisions=shellApprovals.filter(a=>a.runId===run.id);
-    const executing=decisions.find(a=>a.status==="approved"||a.id===decidingId);
-    const updated={...run,status:executing?"running":run.status,events:run.events?.map(event=>{
-      if(event.status!=="approval_required")return event;
-      const a=decisions.find(a=>a.toolCallId===event.toolCallId);
-      if(!a)return !decisions.length&&run.status==="completed"&&!shellApprovals.some(v=>v.status==="pending")?{...event,status:"done",error:undefined}:event;
-      return {...event,status:a.status==="pending"?"approval_required":a.status==="executed"?"done":a.status==="approved"?"running":a.status,error:a.error};
-    })};
-    const canStop=["queued","running","retrying"].includes(run.status);
-    const stop=executing?.toolName==="command_run"?"/api/shell-approvals/"+executing.id+"/stop":canStop?"/api/coding-runs/"+run.id+"/stop":null;
-    const stopRun=canStop?async()=>{
-      setRunActionId(run.id);
-      try{
-        await api(`/api/coding-runs/${run.id}/stop`,{method:"POST"});
-        setCodingRuns(current=>current.map(item=>item.id===run.id?{...item,status:"cancelled"}:item));
-        setActiveRuns(current=>current.filter(item=>item.id!==run.id));
-      }catch(e){setErr((e as Error).message)}
-      finally{setRunActionId(null)}
-    }:undefined;
-    const resumeRun=run.canResume?async()=>{
-      setRunActionId(run.id);
-      try{
-        await api(`/api/coding-runs/${run.id}/resume`,{method:"POST",body:"{}"});
-        setCodingRuns(current=>current.map(item=>item.id===run.id?{...item,status:"queued",canResume:false}:item));
-        setActiveRuns(current=>[...current.filter(item=>item.id!==run.id),{...run,status:"queued",canResume:false}]);
-      }catch(e){setErr((e as Error).message)}
-      finally{setRunActionId(null)}
-    }:undefined;
-    return <div key={run.id} className="coding-live">
-      <ChatActivity run={updated} onStop={stopRun} onResume={resumeRun} actionBusy={runActionId===run.id}/>
-      {events.some(e=>e.kind==="diff.applied")&&<span className="chat-activity-meta">{new Set(events.filter(e=>e.kind==="diff.applied").flatMap(e=>e.payload.changes?.map(f=>f.path)??[])).size} file diubah</span>}
-      <TerminalLog events={events} stop={stop?()=>void api(stop,{method:"POST"}).catch(e=>setErr(e.message)):undefined}/>
-      <Diff changes={events.filter(e=>e.kind==="diff.applied"&&!e.payload.approval).flatMap(e=>e.payload.changes??[])}/>
-    </div>
+  async function resumeRun(run: CodingRun) {
+    setRunActionId(run.id);
+    try {
+      await api(`/api/coding-runs/${run.id}/resume`, { method: "POST", body: "{}" });
+      setCodingRuns((current) => current.map((item) => item.id === run.id ? { ...item, status: "queued", canResume: false } : item));
+      setActiveRuns((current) => [...current.filter((item) => item.id !== run.id), { ...run, status: "queued", canResume: false }]);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setRunActionId(null);
+    }
+  }
+  const stopCommand = (approvalId: string) =>
+    void api(`/api/shell-approvals/${approvalId}/stop`, { method: "POST" }).catch((e) => setErr(e.message));
+  async function stopAgent() {
+    if (!agent) return;
+    try {
+      const running = codingRuns.filter((run) => ACTIVE_STATUSES.includes(run.status));
+      await Promise.all(running.map((run) => api(`/api/coding-runs/${run.id}/stop`, { method: "POST" })));
+      await api("/api/chat/stop", { method: "POST", body: JSON.stringify({ agentId: agent.id }) });
+      const stopped = new Set(running.map((run) => run.id));
+      setCodingRuns((current) => current.map((run) => stopped.has(run.id) ? { ...run, status: "cancelled" } : run));
+      setActiveRuns((current) => current.filter((run) => !stopped.has(run.id)));
+    } catch (e: any) {
+      setErr(e.message);
+    }
   }
   const showProject = Boolean(project && projectPanelOpen && mobileTab === "chat");
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -881,9 +551,6 @@ function Dashboard({
   const plusRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const messagesRef = useRef<HTMLDivElement | null>(null);
-  const followChat=useRef(true);
-  useEffect(()=>{if(activeConvId)followChat.current=true},[activeConvId]);
   const dragDepth = useRef(0);
 
   function chooseMode(mode: ChatMode) {
@@ -976,8 +643,7 @@ function Dashboard({
       c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
     setActiveConvId(active?.id ?? null);
     if (active) {
-      const md = await api(`/api/conversations/${active.id}/messages`);
-      setMsgs(md.messages);
+      applyView(await api(`/api/conversations/${active.id}/messages`));
       const sa = await api(`/api/conversations/${active.id}/shell-approvals`).catch(() => ({
         approvals: [],
       }));
@@ -987,7 +653,7 @@ function Dashboard({
       }));
       setCodingRuns(runs.runs ?? []);
     } else {
-      setMsgs([]);
+      applyView({});
       setShellApprovals([]);
       setCodingRuns([]);
     }
@@ -1026,9 +692,12 @@ function Dashboard({
       .catch(() => {});
   }, [orgId]);
 
-  async function send(e?: React.FormEvent, retry = false, text?: string) {
-    e?.preventDefault();
+  async function send(
+    text?: string,
+    version: { retryMessageId?: string; editMessageId?: string; mode?: ChatMode } = {},
+  ) {
     if (!agent) return;
+    const retry = Boolean(version.retryMessageId);
     const composed = text === undefined && !retry;
     const ready = attachments.filter((a) => a.status === "siap");
     const turnReferences = composed
@@ -1066,34 +735,54 @@ function Dashboard({
     }
     let conversationId = hasRepository && standaloneId ? null : activeConvId;
     const temporaryId = crypto.randomUUID();
-    const mode = content.trim() === "/new" ? "plan" : chatMode;
+    const mode = content.trim() === "/new" ? "plan" : version.mode ?? chatMode;
     const headers = { "X-Organization-Id": orgId, "Idempotency-Key": temporaryId };
     setErr("");
     setSending(true);
+    // Clear the composer right away; it is restored if the message cannot be sent.
+    const draftState = { input, attachments, references, pickedSkill };
+    if (composed) {
+      setInput("");
+      setAttachments([]);
+      setReferences([]);
+      setPickedSkill(null);
+    }
     try {
       if (!conversationId && !retry && content.trim() !== "/new") {
         const row = await api<{ id: string }>(`/api/agents/${agent.id}/chat-conversation`, { method: "POST", headers, body: JSON.stringify({ content }) });
         conversationId = row.id;
         setActiveConvId(conversationId);
-        setMsgs([]);
+        applyView({});
         setShellApprovals([]);
         setCodingRuns([]);
         setConvs((current) => [{ id: conversationId, mode, status: "active", title: content.slice(0, 60) }, ...current]);
       }
-      setMsgs((p) => [
-        ...p,
-        { id: temporaryId, role: "user", content, mode, references: turnReferences, createdAt: new Date().toISOString() },
-      ]);
+      const temporary = { id: temporaryId, role: "user", content, mode, references: turnReferences, createdAt: new Date().toISOString() };
+      setContinuation(null);
+      setMsgs((current) => {
+        const at = current.findIndex((message) => message.id === (version.retryMessageId ?? version.editMessageId));
+        if (at < 0) return retry ? current : [...current, temporary];
+        // A retry keeps the question and drops the old answer; an edit replaces the question.
+        if (version.editMessageId) return [...current.slice(0, at), temporary];
+        let question = at;
+        while (question >= 0 && current[question].role !== "user") question--;
+        return current.slice(0, question + 1);
+      });
+      if (content.trim() !== "/new") setAnchorToken((token) => token + 1);
       const result = await api("/api/chat", {
         method: "POST",
         headers,
         body: JSON.stringify({
           agentId: agent.id, conversationId: conversationId ?? undefined, content, retry,
-          mode, references: turnReferences.map((item) => item.revisionId), reasoningEffort: reasoning,
+          retryMessageId: version.retryMessageId, editMessageId: version.editMessageId,
+          mode,
+          // An edit without new references keeps the ones of the original message.
+          references: version.editMessageId ? undefined : turnReferences.map((item) => item.revisionId),
+          reasoningEffort: reasoning,
         }),
       });
-      if (composed || content.trim() === "/new") {
-        setInput((current) => current === input || content.trim() === "/new" ? "" : current);
+      if (content.trim() === "/new") {
+        setInput("");
         setAttachments([]);
         setReferences([]);
         setPickedSkill(null);
@@ -1112,9 +801,40 @@ function Dashboard({
       await loadAgentData(result.conversationId ?? result.conversation.id);
     } catch (e: any) {
       setMsgs((current) => current.filter((message) => message.id !== temporaryId));
+      if (composed) {
+        setInput((current) => current || draftState.input);
+        setAttachments((current) => current.length ? current : draftState.attachments);
+        setReferences((current) => current.length ? current : draftState.references);
+        setPickedSkill((current) => current ?? draftState.pickedSkill);
+      }
+      if (conversationId && (retry || version.editMessageId)) await refreshThread(conversationId).catch(() => undefined);
       setErr(e.message);
     } finally {
       setSending(false);
+    }
+  }
+
+  async function refreshThread(conversationId: string) {
+    const [view, approvals, runs] = await Promise.all([
+      api(`/api/conversations/${conversationId}/messages`),
+      api(`/api/conversations/${conversationId}/shell-approvals`).catch(() => ({ approvals: [] })),
+      api(`/api/conversations/${conversationId}/coding-runs`).catch(() => ({ runs: [] })),
+    ]);
+    applyView(view);
+    setShellApprovals(approvals.approvals ?? []);
+    setCodingRuns(runs.runs ?? []);
+  }
+
+  /** Switches version or restores a checkpoint. Both only change which messages are active. */
+  async function changeThread(action: "branch" | "restore", messageId: string) {
+    if (!activeConvId) return;
+    setErr("");
+    try {
+      await api(`/api/conversations/${activeConvId}/${action}`, { method: "POST", body: JSON.stringify({ messageId }) });
+      await refreshThread(activeConvId);
+      if (action === "restore") setShellNotice("Percakapan dipulihkan. File dan aksi yang sudah dijalankan tidak berubah.");
+    } catch (e: any) {
+      setErr(e.message);
     }
   }
 
@@ -1125,17 +845,8 @@ function Dashboard({
     setArtifactDialog(null);
     setInput("");
     setProjectPanelOpen(false);
-    const d = await api(`/api/conversations/${conversation.id}/messages`);
-    setMsgs(d.messages);
+    await refreshThread(conversation.id);
     setActiveConvId(conversation.id);
-    const sa = await api(`/api/conversations/${conversation.id}/shell-approvals`).catch(() => ({
-      approvals: [],
-    }));
-    setShellApprovals(sa.approvals ?? []);
-    const runs = await api(`/api/conversations/${conversation.id}/coding-runs`).catch(() => ({
-      runs: [],
-    }));
-    setCodingRuns(runs.runs ?? []);
     setMobileTab("chat");
   }
 
@@ -1176,7 +887,7 @@ function Dashboard({
         if (next) await openConversation(next);
         else {
           setActiveConvId(null);
-          setMsgs([]);
+          applyView({});
           setShellApprovals([]);
           setCodingRuns([]);
         }
@@ -1461,24 +1172,17 @@ function Dashboard({
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "0" && agent && !settingsOpen) {
         e.preventDefault();
-        send(undefined, false, "/new");
+        send("/new");
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   });
-  useEffect(() => {
-    const el = messagesRef.current;
-    if (!el) return;
-    const observer=new MutationObserver(()=>{
-      if(followChat.current)el.scrollTop=el.scrollHeight;
-    });
-    observer.observe(el,{childList:true,subtree:true,characterData:true});
-    return ()=>observer.disconnect();
-  }, []);
-
-  const transcript = groupTranscript(msgs, codingRuns, shellApprovals);
-  const hasRunningRun = codingRuns.some((run) => ["queued", "running", "retrying"].includes(run.status));
+  const hasRunningRun = codingRuns.some((run) => ACTIVE_STATUSES.includes(run.status));
+  const busy = sending || hasRunningRun;
+  const draft = !busy || (liveAnswer?.messageId && msgs.some((message) => message.id === liveAnswer.messageId))
+    ? "" : liveAnswer?.text ?? "";
+  const usage = latestUsage(codingRuns, live);
 
   useEffect(() => {
     if (!activeConvId || (!sending && !hasRunningRun && !decidingId)) return;
@@ -1489,8 +1193,7 @@ function Dashboard({
           const runs = d.runs ?? [];
           setCodingRuns(runs);
           if (!runs.some((run: CodingRun) => ["queued", "running", "retrying"].includes(run.status))) {
-            const messages = await api(`/api/conversations/${activeConvId}/messages`,{signal:controller.signal});
-            setMsgs(messages.messages ?? []);
+            applyView(await api(`/api/conversations/${activeConvId}/messages`,{signal:controller.signal}));
           }
         })
         .catch(() => {});
@@ -1511,14 +1214,6 @@ function Dashboard({
     const timer = setInterval(refresh, 2000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [activeRuns]);
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    if(el.value!==input)return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [input]);
-
   const hasFiles = (e: React.DragEvent) =>
     Array.from(e.dataTransfer?.types ?? []).includes("Files");
   const dragHandlers = {
@@ -1637,7 +1332,7 @@ function Dashboard({
           type="button"
           className="new-chat"
           disabled={!agent}
-          onClick={() => send(undefined, false, "/new")}
+          onClick={() => send("/new")}
         >
           <Plus size={16} aria-hidden="true" /> Chat baru
           <span className="new-chat-keys" aria-hidden="true">
@@ -2081,7 +1776,7 @@ function Dashboard({
             {formatBytes(MAX_FILE_BYTES)} per file. Untuk folder, pakai menu +.
           </span>
         </div>
-        <div className="messages" ref={messagesRef} onScroll={event=>{const el=event.currentTarget;followChat.current=el.scrollHeight-el.clientHeight-el.scrollTop<60}}>
+        <MessageScroller conversation={activeConvId} anchorToken={anchorToken} busy={busy}>
           {msgs.length === 0 && loadingData && agent && (
             <p className="loading-note" role="status">
               Memuat percakapan {agent.name}...
@@ -2115,260 +1810,43 @@ function Dashboard({
           <span className="visually-hidden" role="status">
             {shellNotice}
           </span>
-          {transcript.turns.map((turn) => (
-            <div key={turn.key} className="chat-turn">
-              {turn.messages.map((m, messageIndex) =>
-                m.role === "user" ? (
-                  <div key={m.id} className="msg-row user">
-                    {(() => {
-                      const p = parseUserMessage(m.content, skillNames);
-                      return (
-                        <div className="msg user">
-                          {m.mode && <span className="message-mode">{m.mode === "agent" ? "Agent" : "Plan"}</span>}
-                          {(p.skill || p.attachments.length > 0 || m.references?.length > 0) && (
-                            <ul className="msg-attached" aria-label="Skill dan lampiran pesan ini">
-                              {p.skill && (
-                                <li>
-                                  <ScrollText size={13} aria-hidden="true" />
-                                  Skill {p.skill}
-                                </li>
-                              )}
-                              {p.attachments.map((n, i) => (
-                                <li key={`${n}-${i}`}>
-                                  {n.startsWith("github:") ? (
-                                    <GithubMark size={13} />
-                                  ) : (
-                                    <FileText size={13} aria-hidden="true" />
-                                  )}
-                                  {n.startsWith("github:") ? n.slice(7) : n}
-                                </li>
-                              ))}
-                              {m.references?.map((artifact: Artifact) => (
-                                <li key={artifact.revisionId}>
-                                  <button type="button" className="message-reference" onClick={() => openArtifact(artifact)}>
-                                    <FileText size={14} aria-hidden="true" />
-                                    <span>{artifact.name} · Versi {artifact.version}</span>
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {p.text && <span>{p.text}</span>}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                ) : (
-                  <div key={m.id} className="msg-row assistant">
-                    <span
-                      className={`msg-avatar tone-${
-                        agent
-                          ? Math.max(
-                              0,
-                              agents.findIndex((a) => a.id === agent.id),
-                            ) % 5
-                          : 0
-                      }`}
-                      aria-hidden="true"
-                    >
-                      {agent ? initials(agent.name) : "K"}
-                    </span>
-                    <div className="msg-col">
-                      <div className="msg-head">
-                        <strong>{agent ? agent.name : "Agent"}</strong>
-                        {m.mode && <span className="message-mode">{m.mode === "agent" ? "Agent" : "Plan"}</span>}
-                        {agent && (
-                          <span className="model-tag">
-                            {agent.modelConfig.model
-                              ? `${agent.modelConfig.providerName || "Custom"} · model kamu (BYOK)`
-                              : "model belum diisi"}
-                          </span>
-                        )}
-                      </div>
-                      {messageIndex === turn.messages.length - 1 && (
-                        <>
-                          {turn.runs.map(activity)}
-                          {turn.approvals.length > 0 && (
-                            <div className="shell-approvals">
-                              {turn.approvals.map((a) => (
-                                <section
-                                  key={a.id}
-                                  className="shell-card"
-                                  aria-label={
-                                    a.kind === "coding"
-                                      ? "Persetujuan coding agent"
-                                      : "Persetujuan perintah shell"
-                                  }
-                                >
-                                  <div className="shell-card-head">
-                                    <strong>
-                                      {a.kind==="coding"&&a.status==="failed"?"Operasi coding gagal":a.kind==="coding"&&a.status==="approved"?"Operasi sedang berjalan":a.kind==="coding"&&a.status==="expired"?"Persetujuan kedaluwarsa":a.kind === "coding" && a.status === "pending"
-                                        ? "Operasi coding menunggu persetujuan"
-                                        : a.kind === "coding" && a.status === "executed"
-                                          ? "Operasi coding selesai dijalankan"
-                                          : a.kind === "coding" && a.status === "rejected"
-                                            ? "Operasi coding ditolak"
-                                            : a.status === "pending"
-                                              ? "Perintah shell menunggu persetujuan"
-                                              : a.status === "executed"
-                                                ? "Perintah shell selesai dijalankan"
-                                                : a.status === "rejected"
-                                                  ? "Perintah shell ditolak"
-                                                  : a.status === "expired"
-                                                    ? "Persetujuan perintah shell kedaluwarsa"
-                                                    : a.status === "approved"
-                                                      ? "Perintah shell disetujui"
-                                                      : "Perintah shell gagal dijalankan"}
-                                    </strong>
-                                    <span className="shell-status">{a.status}</span>
-                                  </div>
-                                  <code className="shell-command">{a.command || a.toolName || "Operasi coding"}</code>
-                                  <p className="shell-meta">
-                                    Folder kerja: {a.cwd}
-                                    {a.status === "pending" &&
-                                      ` · berlaku sampai ${new Date(a.expiresAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}
-                                  </p>
-                                  {a.toolName==="apply_patch"?<ApprovalDiff id={a.id} status={a.status} version={a.baseVersion}/>:a.result && <pre className="shell-result">{a.result}</pre>}
-                                  {a.error && (
-                                    <p className="error" role="alert">
-                                      {a.error}
-                                    </p>
-                                  )}
-                                  {a.status === "pending" && (
-                                    <div className="shell-actions">
-                                      <button
-                                        type="button"
-                                        disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")}
-                                        onClick={() => decideShellApproval(a, "approved")}
-                                      >
-                                        Setujui dan jalankan
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="ghost"
-                                        disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")}
-                                        onClick={() => decideShellApproval(a, "rejected")}
-                                      >
-                                        Tolak
-                                      </button>
-                                    </div>
-                                  )}
-                                </section>
-                              ))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                      <div className={`msg ${m.role}`}>
-                        <AnswerMarkdown text={m.content} />
-                      </div>
-                      {!!m.artifacts?.length && <ArtifactCards artifacts={m.artifacts} open={openArtifact} />}
-                      <div className="msg-actions">
-                        <span className="msg-actions-left">
-                          <button
-                            type="button"
-                            className="msg-action"
-                            aria-label={`Salin jawaban ${agent ? agent.name : "agent"}`}
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(m.content);
-                                setCopiedId(m.id);
-                                setTimeout(() => setCopiedId((c) => (c === m.id ? null : c)), 2000);
-                              } catch {
-                                setErr("Gagal menyalin jawaban. Salin teksnya secara manual.");
-                              }
-                            }}
-                          >
-                            {copiedId === m.id ? (
-                              <Check size={13} aria-hidden="true" />
-                            ) : (
-                              <Copy size={13} aria-hidden="true" />
-                            )}
-                          </button>
-                          {m.id === msgs[msgs.length - 1]?.id && (
-                            <button
-                              type="button"
-                              className="msg-action"
-                              disabled={sending}
-                              onClick={() => send(undefined, true)}
-                              aria-label="Coba lagi jawaban"
-                              title="Coba lagi jawaban"
-                            >
-                              <RotateCcw size={13} aria-hidden="true" />
-                            </button>
-                          )}
-                        </span>
-                        <span className="msg-token">token dari kunci API kamu</span>
-                      </div>
-                      <span className="visually-hidden" role="status">
-                        {copiedId === m.id ? "Jawaban tersalin." : ""}
-                      </span>
-                    </div>
-                  </div>
-                ),
-              )}
-              {turn.messages.every((m) => m.role === "user") && (
-                <div className="turn-activity">
-                  {turn.runs.map(activity)}
-                  {turn.approvals.length > 0 && (
-                    <div className="shell-approvals">
-                      {turn.approvals.map((a) => (
-                        <section
-                          key={a.id}
-                          className="shell-card"
-                          aria-label={a.kind === "coding" ? "Persetujuan coding agent" : "Persetujuan perintah shell"}
-                        >
-                          <div className="shell-card-head">
-                            <strong>
-                              {a.status === "pending"
-                                ? "Operasi menunggu persetujuan"
-                                : a.status === "executed"
-                                  ? "Operasi selesai dijalankan"
-                                  : a.status === "rejected"
-                                    ? "Operasi ditolak"
-                                    : "Operasi selesai diproses"}
-                            </strong>
-                            <span className="shell-status">{a.status}</span>
-                          </div>
-                          <code className="shell-command">{a.command || a.toolName || "Operasi coding"}</code>
-                          {a.toolName==="apply_patch"&&<ApprovalDiff id={a.id} status={a.status} version={a.baseVersion}/>}
-                          {a.status === "pending" && (
-                            <div className="shell-actions">
-                              <button type="button" disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")} onClick={() => decideShellApproval(a, "approved")}>
-                                Setujui dan jalankan
-                              </button>
-                              <button type="button" className="ghost" disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")} onClick={() => decideShellApproval(a, "rejected")}>
-                                Tolak
-                              </button>
-                            </div>
-                          )}
-                        </section>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-          {transcript.trailingRuns.map(activity)}
-          {previewEvent?.kind==="preview.building"&&<p role="status">Menyiapkan preview…</p>}
-          {previewEvent?.kind==="preview.unavailable"&&<p className="chat-activity-meta">Workspace ini tidak memiliki index.html di folder utama.</p>}
-          {previewEvent?.payload.message&&<p role="alert">{previewEvent.payload.message}</p>}
-          <TerminalLog events={live.filter(e=>!e.runId)}/>
-          {answerDraft && (
-            <div className="msg-row assistant" aria-busy={!liveAnswer?.messageId}>
-              <span className={`msg-avatar tone-${agentIndex}`} aria-hidden="true">{initials(agent?.name ?? "Agent")}</span>
-              <div className="msg-col">
-                <div className="msg-head"><strong>{agent?.name ?? "Agent"}</strong><span className="message-mode">Agent</span></div>
-                <div className="msg assistant"><AnswerMarkdown text={answerDraft} /></div>
-              </div>
-            </div>
+          {agent && (
+            <ChatThread
+              key={activeConvId ?? "baru"}
+              orgId={orgId}
+              agent={{
+                name: agent.name,
+                initials: initials(agent.name),
+                tone: agentIndex,
+                modelNote: agent.modelConfig.model
+                  ? `${agent.modelConfig.providerName || "Custom"} · model kamu (BYOK)`
+                  : "model belum diisi",
+              }}
+              messages={msgs}
+              runs={codingRuns}
+              approvals={shellApprovals}
+              live={live}
+              skillNames={skillNames}
+              draft={draft}
+              sending={sending}
+              busy={busy}
+              decidingId={decidingId}
+              runActionId={runActionId}
+              continuation={continuation}
+              onDecide={decideShellApproval}
+              onResume={resumeRun}
+              onStopCommand={stopCommand}
+              onOpenArtifact={openArtifact}
+              onRetry={(messageId) => void send(undefined, { retryMessageId: messageId })}
+              onEdit={(messageId, content, mode) => void send(content, { editMessageId: messageId, mode })}
+              onRestore={(messageId) => void changeThread("restore", messageId)}
+              onSelectVersion={(messageId) => void changeThread("branch", messageId)}
+            />
           )}
-          {sending && !answerDraft && <p className="turn-progress" role="status">
-            {[...live].reverse().find((event) => /^(?:tool\.started|tool\.completed|model\.waiting|run\.)/.test(event.kind))?.kind === "tool.started"
-              ? "Menjalankan tool…" : "Menunggu model…"}
-          </p>}
-        </div>
+          {previewEvent?.kind==="preview.building"&&<p role="status">Menyiapkan preview…</p>}
+          {previewEvent?.kind==="preview.unavailable"&&<p className="ai-note">Workspace ini tidak memiliki index.html di folder utama.</p>}
+          {previewEvent?.payload.message&&<p role="alert">{previewEvent.payload.message}</p>}
+        </MessageScroller>
         <div className="composer-wrap">
           <div className="composer-anchor">
             {menuOpen && agent && (
@@ -2508,196 +1986,112 @@ function Dashboard({
                 </div>
               </section>
             )}
-            <form className="composer" onSubmit={send}>
-              {(attachments.length > 0 || pickedSkill || references.length > 0) && (
-                <div className="composer-context" aria-label="Konteks pesan ini">
-                  <ul className="attach-list">
-                    {references.map((artifact) => (
-                      <li key={artifact.revisionId} className="attach attach-siap">
-                        <span className="attach-icon"><FileText size={16} aria-hidden="true" /></span>
-                        <span className="attach-text"><strong>{artifact.name}</strong><span>Versi {artifact.version}</span></span>
-                        <button type="button" className="attach-remove" aria-label={`Lepas ${artifact.name} versi ${artifact.version}`} onClick={() => setReferences((current) => current.filter((item) => item.revisionId !== artifact.revisionId))}>
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                    {attachments.map((a) => (
-                      <li key={a.id} className={`attach attach-${a.status}`}>
-                        <span className="attach-icon" aria-hidden="true">
-                          {a.status === "gagal" ? (
-                            <CircleAlert size={16} />
-                          ) : a.kind === "repo" ? (
-                            <GithubMark />
-                          ) : a.kind === "folder" ? (
-                            <Folder size={16} />
-                          ) : (
-                            <FileText size={16} />
-                          )}
-                        </span>
-                        <span className="attach-text">
-                          <strong>{a.name}</strong>
-                          <span>
-                            {a.status === "membaca" &&
-                              (a.kind === "folder"
-                                ? `Membaca ${a.done} dari ${a.total} file`
-                                : "Membaca...")}
-                            {a.status === "siap" && a.kind === "repo" && a.detail}
-                            {a.status === "siap" &&
-                              a.kind !== "repo" &&
-                              (a.kind === "folder"
+            <PromptInput
+              textareaRef={textareaRef}
+              value={input}
+              onChange={(value, caret) => {
+                const before = value.slice(0, caret - 1);
+                if (value.length === input.length + 1 && value[caret - 1] === "@" && (!before || /\s$/.test(before))) {
+                  setInput(before + value.slice(caret));
+                  openArtifact("picker", textareaRef.current);
+                } else setInput(value);
+              }}
+              onSubmit={() => void send()}
+              onPasteFiles={agent ? (files) => void addFiles(files) : undefined}
+              placeholder={agent ? `Tulis pesan ke ${agent.name}...` : "Buat atau pilih agent dulu"}
+              disabled={!agent}
+              busy={busy}
+              onStop={() => void stopAgent()}
+              canSend={canSend}
+              sendLabel={busyReading ? "Menunggu lampiran dibaca" : "Kirim pesan"}
+              status={usage && <Context usage={usage} />}
+              attachments={(attachments.length > 0 || pickedSkill || references.length > 0) && (
+                <ul className="ai-attachments" aria-label="Konteks pesan ini">
+                  {references.map((artifact) => (
+                    <AttachmentChip
+                      key={artifact.revisionId}
+                      icon={<FileText size={16} />}
+                      name={artifact.name}
+                      meta={`Versi ${artifact.version}`}
+                      onOpen={() => openArtifact(artifact)}
+                      removeLabel={`Lepas ${artifact.name} versi ${artifact.version}`}
+                      onRemove={() => setReferences((current) => current.filter((item) => item.revisionId !== artifact.revisionId))}
+                    />
+                  ))}
+                  {attachments.map((a) => (
+                    <AttachmentChip
+                      key={a.id}
+                      icon={a.kind === "repo" ? <GithubMark /> : a.kind === "folder" ? <Folder size={16} /> : <FileText size={16} />}
+                      name={a.name}
+                      state={a.status === "membaca" ? "loading" : a.status === "gagal" ? "failed" : "ready"}
+                      meta={
+                        a.status === "gagal"
+                          ? (a.error ?? "Gagal dibaca")
+                          : a.status === "membaca"
+                            ? a.kind === "folder" ? `Membaca ${a.done} dari ${a.total} file` : "Membaca..."
+                            : a.kind === "repo"
+                              ? a.detail
+                              : a.kind === "folder"
                                 ? `${a.done} file · ${formatBytes(a.bytes)} · siap${a.skipped ? ` · ${a.skipped} dilewati` : ""}`
-                                : `${formatBytes(a.bytes)} · siap`)}
-                            {a.status === "gagal" && (a.error ?? "Gagal dibaca")}
-                          </span>
-                          {a.status === "membaca" && a.kind === "folder" && (
-                            <span className="attach-bar" aria-hidden="true">
-                              <span
-                                style={{
-                                  width: `${Math.round((a.done / Math.max(a.total, 1)) * 100)}%`,
-                                }}
-                              />
-                            </span>
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          className="attach-remove"
-                          aria-label={`Hapus lampiran ${a.name}`}
-                          onClick={() => setAttachments((p) => p.filter((x) => x.id !== a.id))}
-                        >
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                    {pickedSkill && (
-                      <li className="attach attach-skill">
-                        <span className="attach-icon" aria-hidden="true">
-                          <ScrollText size={16} />
-                        </span>
-                        <span className="attach-text">
-                          <strong>{pickedSkill}</strong>
-                          <span>Skill untuk pesan ini</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="attach-remove"
-                          aria-label={`Lepas skill ${pickedSkill}`}
-                          onClick={() => setPickedSkill(null)}
-                        >
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </li>
-                    )}
-                  </ul>
-                </div>
+                                : `${formatBytes(a.bytes)} · siap`
+                      }
+                      progress={a.kind === "folder" ? Math.round((a.done / Math.max(a.total, 1)) * 100) : undefined}
+                      removeLabel={`Hapus lampiran ${a.name}`}
+                      onRemove={() => setAttachments((p) => p.filter((x) => x.id !== a.id))}
+                    />
+                  ))}
+                  {pickedSkill && (
+                    <AttachmentChip
+                      icon={<ScrollText size={16} />}
+                      name={pickedSkill}
+                      meta="Skill untuk pesan ini"
+                      removeLabel={`Lepas skill ${pickedSkill}`}
+                      onRemove={() => setPickedSkill(null)}
+                    />
+                  )}
+                </ul>
               )}
-              <textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(e) => {
-                  const { value, selectionStart } = e.target;
-                  const before = value.slice(0, selectionStart - 1);
-                  if (value.length === input.length + 1 && value[selectionStart - 1] === "@" && (!before || /\s$/.test(before))) {
-                    setInput(before + value.slice(selectionStart));
-                    openArtifact("picker", textareaRef.current);
-                  } else setInput(value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-                placeholder={
-                  agent ? `Tulis pesan ke ${agent.name}...` : "Buat atau pilih agent dulu"
-                }
-                aria-label="Pesan untuk agent"
-                disabled={!agent}
-                rows={1}
-              />
-              <div className="composer-bar">
-                <button
-                  type="button"
-                  ref={plusRef}
-                  className="composer-plus"
-                  disabled={!agent}
-                  aria-label="Tambah lampiran"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen((o) => !o)}
-                >
-                  <Plus size={18} aria-hidden="true" />
-                </button>
-                <ModelPicker
-                  key={agent?.id ?? "no-agent"}
-                  agent={agent}
-                  onSaved={(a: Any) => {
-                    setAgent(a);
-                    loadAgents();
-                  }}
-                  onOpenSettings={() => openSettings("pengaturan-agent")}
-                />
-                <label className="composer-choice">
-                  <span className="visually-hidden">Mode chat</span>
-                  <select value={chatMode} disabled={!agent || sending} onChange={(event) => chooseMode(event.target.value as ChatMode)}>
-                    <option value="plan">Plan</option>
-                    <option value="agent">Agent</option>
-                  </select>
-                </label>
-                <label className="composer-choice composer-reasoning">
-                  <span className="visually-hidden">Reasoning</span>
-                  <select value={reasoningOptions.includes(reasoning) ? reasoning : "auto"} disabled={!agent || sending || reasoningOptions.length === 1} onChange={(event) => setReasoning(event.target.value as ReasoningEffort)}>
-                    {reasoningOptions.map((value) => <option key={value} value={value}>{reasoningLabels[value]}</option>)}
-                  </select>
-                </label>
-                {pickedSkill && (
+              tools={
+                <>
                   <button
                     type="button"
-                    className="composer-skill"
-                    aria-expanded={skillsOpen}
-                    aria-controls="skills-panel"
-                    onClick={() => setSkillsOpen((o) => !o)}
+                    ref={plusRef}
+                    className="ai-add"
+                    disabled={!agent}
+                    aria-label="Tambah lampiran"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((o) => !o)}
                   >
-                    <ScrollText size={14} aria-hidden="true" />
-                    Skill · 1
+                    <Plus size={18} aria-hidden="true" />
                   </button>
-                )}
-                <span className="composer-actions">
-                  {sending && (
-                    <button
-                      type="button"
-                      className="ghost small"
-                      disabled={!agent}
-                      onClick={async () => {
-                        if (agent)
-                          await api("/api/chat/stop", {
-                            method: "POST",
-                            body: JSON.stringify({ agentId: agent.id }),
-                          });
-                      }}
-                    >
-                      Hentikan
-                    </button>
+                  <ModelSelector
+                    key={agent?.id ?? "no-agent"}
+                    agent={agent}
+                    onSaved={(a: Any) => {
+                      setAgent(a);
+                      loadAgents();
+                    }}
+                    onOpenSettings={() => openSettings("pengaturan-agent")}
+                  />
+                  <label className="ai-choice">
+                    <span className="visually-hidden">Mode chat</span>
+                    <select value={chatMode} disabled={!agent || sending} onChange={(event) => chooseMode(event.target.value as ChatMode)}>
+                      <option value="plan">Plan</option>
+                      <option value="agent">Agent</option>
+                    </select>
+                  </label>
+                  {reasoningOptions.length > 1 && (
+                    <label className="ai-choice">
+                      <span className="visually-hidden">Reasoning</span>
+                      <select value={reasoningOptions.includes(reasoning) ? reasoning : "auto"} disabled={!agent || sending} onChange={(event) => setReasoning(event.target.value as ReasoningEffort)}>
+                        {reasoningOptions.map((value) => <option key={value} value={value}>Reasoning: {reasoningLabels[value].toLowerCase()}</option>)}
+                      </select>
+                    </label>
                   )}
-                  <button
-                    type="submit"
-                    className="send-btn"
-                    disabled={!canSend}
-                    aria-label={
-                      sending
-                        ? "Mengirim pesan"
-                        : hasRunningRun
-                          ? "Agent sedang menyelesaikan pekerjaan"
-                        : busyReading
-                          ? "Menunggu lampiran dibaca"
-                          : "Kirim pesan"
-                    }
-                  >
-                    <ArrowUp size={18} aria-hidden="true" />
-                  </button>
-                </span>
-              </div>
-            </form>
+                </>
+              }
+            />
             <input
               ref={folderInputRef}
               type="file"
@@ -2719,7 +2113,7 @@ function Dashboard({
                   key={s}
                   type="button"
                   className="suggestion"
-                  onClick={() => send(undefined, false, s)}
+                  onClick={() => void send(s)}
                 >
                   <MessageCircle size={16} aria-hidden="true" />
                   <span>{s}</span>

@@ -26,11 +26,14 @@ test("streams visible text and reassembles parallel tool calls across SSE chunks
   }) as typeof fetch;
   try {
     const deltas: string[] = [];
+    const thoughts: string[] = [];
     const result = await registry.get("openai").chat([], [], "test", "gpt-5-mini", undefined, {
       reasoningEffort: "high", onText: (delta) => { deltas.push(delta); },
+      onReasoning: (delta) => { thoughts.push(delta); },
     });
     expect(deltas).toEqual(["Halo 👋"]);
-    expect(result).toEqual({ content: "Halo 👋", toolCalls: [
+    expect(thoughts).toEqual(["private"]);
+    expect(result).toEqual({ content: "Halo 👋", reasoning: "private", toolCalls: [
       { id: "first", name: "list_files", arguments: {} },
       { id: "second", name: "read_file", arguments: { path: "index.html" } },
     ], finishReason: "tool_calls", usage: undefined });

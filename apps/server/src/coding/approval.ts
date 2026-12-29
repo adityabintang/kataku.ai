@@ -1,4 +1,5 @@
 import { getOwnedAgent } from "../auth";
+import { summarizeToolOutput } from "./agent-run";
 import { publishSourceArtifacts } from "../artifact-tools";
 import { type ChatMode, linkMessageArtifacts } from "../artifacts";
 import { agentRuntimeConfig } from "../agent-runtime/config";
@@ -36,6 +37,7 @@ export async function decideCoding(a: any, approve: boolean) {
     SELECT m.chat_mode,m.reasoning_effort FROM coding_runs r
     JOIN messages m ON m.id=r.assistant_message_id WHERE r.id=${a.run_id}` : [];
   const outputs = new Map<string, string>();
+  let executed: ReturnType<typeof summarizeToolOutput> = {};
   if (approve) {
     const log = terminal(scope, a.tool_call_id ?? a.id);
     const controller = new AbortController();
@@ -82,6 +84,7 @@ export async function decideCoding(a: any, approve: boolean) {
       await sql`UPDATE shell_approvals SET status='pending',decided_at=NULL,base_version=${patch.version} WHERE id=${a.id}`;
       return result.error.message;
     }
+    executed = summarizeToolOutput(JSON.stringify(result));
     const output = sanitizeOutput(
       result.stdout || JSON.stringify(result.data ?? result.error ?? {}),
     ).text;
@@ -118,7 +121,7 @@ export async function decideCoding(a: any, approve: boolean) {
   await sql`UPDATE conversations SET updated_at=now() WHERE id=${a.conversation_id}`;
   if (!a.run_id) return;
   const state = after.status === "executed" ? "done" : after.status;
-  await sql`UPDATE coding_runs SET events=events || ${sql.json([{ type: "tool_finished", toolCallId: a.tool_call_id, toolName: a.tool_name, status: state, error: after.error, at: new Date().toISOString() }])}::jsonb
+  await sql`UPDATE coding_runs SET events=events || ${sql.json([{ ...executed, type: "tool_finished", toolCallId: a.tool_call_id, toolName: a.tool_name, status: state, ...(after.error ? { error: after.error } : {}), at: new Date().toISOString() }])}::jsonb
     WHERE id=${a.run_id}`;
   const [run] = await sql`UPDATE coding_runs SET status=CASE
     WHEN EXISTS(SELECT 1 FROM shell_approvals WHERE run_id=${a.run_id} AND status='failed') THEN 'failed'

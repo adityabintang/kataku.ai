@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
+import { FileTree } from "./chat/outputs";
+import { mergeChanges } from "./chat/run-view";
 
-type Change = { path: string; action: string; added: number; removed: number; patch: string };
+export type Change = { path: string; action: string; added: number; removed: number; patch: string };
 export type LiveEvent = {
   id: string;
   runId: string | null;
@@ -27,8 +29,9 @@ export function currentLiveAnswer(events: LiveEvent[]) {
   for (const event of events.slice(start + 1)) {
     if (event.runId !== runId) continue;
     if (event.kind === "answer.delta") text += event.payload.text ?? "";
-    if (event.kind === "tool.started" || event.kind === "run.failed" || event.kind === "run.cancelled" || event.kind === "run.waiting") return null;
-    if (event.kind === "run.completed") return { runId, text, messageId: event.payload.messageId };
+    if (event.kind === "tool.started") return null;
+    // Once a run ends, its stored message replaces the draft.
+    if (event.kind.startsWith("run.")) return event.payload.messageId ? { runId, text, messageId: event.payload.messageId } : null;
   }
   return { runId, text, messageId: undefined };
 }
@@ -81,38 +84,6 @@ export function useLive(id: string | null, org: string) {
   return state.id === id ? state.events : [];
 }
 
-export function Diff({ changes, open = false }: { changes: Change[]; open?: boolean }) {
-  return (
-    <>
-      {changes.map((file, i) => (
-        <details className="live-diff" key={file.path + i} open={open}>
-          <summary>
-            <span>
-              {file.action} {file.path}
-            </span>{" "}
-            <b>+{file.added}</b> <em>−{file.removed}</em>
-          </summary>
-          <pre>
-            {file.patch
-              ? file.patch.split("\n").map((line, n) => (
-                  <span
-                    key={n}
-                    className={
-                      line.startsWith("+") ? "insert" : line.startsWith("-") ? "remove" : ""
-                    }
-                  >
-                    {line}
-                    {"\n"}
-                  </span>
-                ))
-              : "Tidak ada baris yang berubah."}
-          </pre>
-        </details>
-      ))}
-    </>
-  );
-}
-
 export function ApprovalDiff({
   id,
   status,
@@ -148,75 +119,18 @@ export function ApprovalDiff({
         </button>
       </p>
     );
-  return <Diff changes={changes} open={status === "pending"} />;
+  return <FileTree changes={changes} defaultSelected={status === "pending" ? changes[0]?.path : undefined} />;
 }
 
 export function ChangeList({ events }: { events: LiveEvent[] }) {
-  const files = events
-    .filter((e) => e.kind === "diff.applied")
-    .flatMap((e) => e.payload.changes ?? []);
+  const files = mergeChanges(
+    events.filter((e) => e.kind === "diff.applied").flatMap((e) => e.payload.changes ?? []),
+  );
   return files.length ? (
     <div className="live-changes">
-      <p>
-        {new Set(files.map((f) => f.path)).size} file · {files.length} perubahan
-      </p>
-      <Diff changes={files} />
+      <FileTree changes={files} />
     </div>
   ) : (
     <p className="coding-project-notice">Belum ada perubahan tersimpan.</p>
-  );
-}
-
-export function TerminalLog({ events, stop }: { events: LiveEvent[]; stop?: () => void }) {
-  const ref = useRef<HTMLPreElement>(null);
-  const follow = useRef(true);
-  const [expanded, toggle] = useState(false);
-  const [copied, copy] = useState("");
-  const rows = events.filter((e) => e.kind.startsWith("log.") || e.kind === "command.exit");
-  useEffect(() => {
-    const el = ref.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  });
-  if (!rows.length) return null;
-  return (
-    <section className="live-console">
-      <div>
-        <strong>Terminal</strong>
-        <button
-          className="ghost small"
-          onClick={() =>
-            navigator.clipboard.writeText(ref.current?.textContent ?? "").then(
-              () => copy("Tersalin"),
-              () => copy("Gagal menyalin"),
-            )
-          }
-        >
-          {copied || "Salin"}
-        </button>
-        <button className="ghost small" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
-          {expanded ? "Ringkas" : "Perluas"}
-        </button>
-        {stop && (
-          <button className="ghost small" onClick={stop}>
-            Hentikan
-          </button>
-        )}
-      </div>
-      <pre
-        tabIndex={0}
-        ref={ref}
-        className={expanded ? "expanded" : ""}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        }}
-      >
-        {rows.map(({ id, kind, payload }) => (
-          <span key={id} className={kind === "log.stderr" || payload.exitCode ? "stderr" : ""}>
-            {payload.text ?? "Kode keluar " + payload.exitCode + "\n"}
-          </span>
-        ))}
-      </pre>
-    </section>
   );
 }

@@ -1,4 +1,5 @@
 import { ChangeList, type LiveEvent } from "./CodingLive";
+import { WebPreview } from "./chat/outputs";
 import { common, createLowlight } from "lowlight";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -139,7 +140,6 @@ export default function ProjectPanel({
   close: () => void;
 }) {
   const [tab, setTab] = useState<"preview" | "files" | "changes">("preview");
-  const [mobile, setMobile] = useState(false);
   const [selected, setSelected] = useState("");
   const [source, setSource] = useState<{ path: string; content: string; revision: number } | null>(
     null,
@@ -299,7 +299,7 @@ export default function ProjectPanel({
         >
           Perubahan
         </button>
-        {preview && canBuild && (
+        {preview && canBuild && !isolated && (
           <button
             type="button"
             className="ghost small"
@@ -353,32 +353,15 @@ export default function ProjectPanel({
       ) : preview ? (
         <>
           {isolated && (
-            <div className="coding-project-toolbar">
-              <button
-                className="ghost small"
-                aria-pressed={!mobile}
-                onClick={() => setMobile(false)}
-              >
-                Desktop
-              </button>
-              <button className="ghost small" aria-pressed={mobile} onClick={() => setMobile(true)}>
-                Mobile
-              </button>
-              <a href={frameUrl.href} target="_blank" rel="noreferrer">
-                Buka tab baru
-              </a>
-              <small>Daytona dapat meminta konfirmasi saat pertama dibuka.</small>
-            </div>
-          )}
-          {isolated && (
-            <iframe
-              key={`${previewUrl}/${reload}`}
-              style={mobile ? { maxWidth: 375, alignSelf: "center" } : undefined}
-              title="Preview proyek"
-              sandbox="allow-scripts allow-same-origin allow-forms"
-              referrerPolicy="no-referrer"
-              src={frameUrl.href}
-            />
+            <>
+              <WebPreview
+                url={frameUrl.href}
+                frameKey={`${previewUrl}/${reload}`}
+                onReload={canBuild ? refresh : undefined}
+                reloading={sending || pending || buildState === "building"}
+              />
+              <p className="coding-project-notice">Daytona dapat meminta konfirmasi saat pertama dibuka.</p>
+            </>
           )}
           {previewUrl && !isolated && (
             <p className="coding-project-notice" role="alert">
