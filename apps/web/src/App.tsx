@@ -1,4 +1,5 @@
-﻿import type { Agent } from "@kataku/shared-types";
+import {useLive,ApprovalDiff,TerminalLog,Diff,currentLiveAnswer} from "./CodingLive";
+import type { Agent } from "@kataku/shared-types";
 import {
   ArrowUp,
   BookOpen,
@@ -35,8 +36,13 @@ import Brand from "./Brand";
 import Docs from "./Docs";
 import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
+import ProjectPanel, { useCodingProject } from "./ProjectPanel";
 import ChatActivity, { type CodingRun } from "./ChatActivity";
 import { groupTranscript } from "./chatTranscript";
+import {
+  ArtifactCards, ArtifactDialog, artifactContextLimit, artifactExtensions, artifactFileLimit,
+  reasoningLabels, uploadArtifact, type Artifact, type ChatMode, type ReasoningEffort,
+} from "./ChatArtifacts";
 
 type Any = any;
 type View = "landing" | "auth" | "docs";
@@ -338,9 +344,9 @@ function AnswerMarkdown({ text }: { text: string }) {
   );
 }
 
-const TEXT_EXTENSIONS = ["txt", "md", "csv", "tsv", "json", "log", "yaml", "yml", "xml"];
-const MAX_FILE_BYTES = 200 * 1024;
-const MAX_TOTAL_BYTES = 400 * 1024;
+const TEXT_EXTENSIONS = artifactExtensions;
+const MAX_FILE_BYTES = artifactFileLimit;
+const MAX_TOTAL_BYTES = artifactContextLimit;
 const FENCE = "````";
 const ATTACHMENT_RE = new RegExp(
   `\\n\\n\\[lampiran: ([^\\]\\n]+)\\]\\n${FENCE}\\n[\\s\\S]*?\\n${FENCE}`,
@@ -360,6 +366,7 @@ type Attachment = {
   skipped: number;
   error?: string;
   parts: { name: string; text: string }[];
+  artifacts?: Artifact[];
 };
 
 function formatBytes(n: number) {
@@ -667,6 +674,8 @@ function Dashboard({
   const [skills, setSkills] = useState<Any[]>([]);
   const [tasks, setTasks] = useState<Any[]>([]);
   const [codingRuns, setCodingRuns] = useState<CodingRun[]>([]);
+  const [activeRuns, setActiveRuns] = useState<CodingRun[]>([]);
+  const [runActionId, setRunActionId] = useState<string | null>(null);
   const [shellApprovals, setShellApprovals] = useState<Any[]>([]);
   const [shellNotice, setShellNotice] = useState("");
   const [decidingId, setDecidingId] = useState<string | null>(null);
@@ -681,6 +690,23 @@ function Dashboard({
   const [githubOpen, setGithubOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [draftMode, setDraftMode] = useState<ChatMode>("plan");
+  const [conversationModes, setConversationModes] = useState<Record<string, ChatMode>>({});
+  const [reasoning, setReasoning] = useState<ReasoningEffort>("auto");
+  const [reasoningOptions, setReasoningOptions] = useState<ReasoningEffort[]>(["auto"]);
+  const [references, setReferences] = useState<Artifact[]>([]);
+  const [artifactDialog, setArtifactDialog] = useState<"picker" | Artifact | null>(null);
+  const artifactTrigger = useRef<HTMLElement | null>(null);
+  const selectionScope = useRef("");
+  selectionScope.current = `${orgId}:${agent?.id ?? ""}:${activeConvId ?? ""}`;
+  const modeKey = activeConvId ? `kataku_chat_mode:${user.id}:${orgId}:${activeConvId}` : null;
+  const serverMode = convs.find((item) => item.id === activeConvId)?.mode;
+  const storedMode = modeKey ? conversationModes[modeKey] ?? localStorage.getItem(modeKey) : null;
+  const chatMode: ChatMode = activeConvId
+    ? storedMode === "plan" || storedMode === "agent" ? storedMode : serverMode === "agent" ? "agent" : "plan"
+    : draftMode;
+  const [projectPanelOpen, setProjectPanelOpen] = useState(false);
+  const projectButton = useRef<HTMLButtonElement>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
@@ -694,15 +720,136 @@ function Dashboard({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pickedSkill, setPickedSkill] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const standaloneId = convs.some((c) => c.id === activeConvId && c.projectMode === "standalone")
+    ? activeConvId : null;
+  const live = useLive(activeConvId, orgId);
+  const liveAnswer = currentLiveAnswer(live);
+  const finalMessageId = [...live].reverse().find((event) => event.kind.startsWith("run.") && event.payload.messageId)?.payload.messageId;
+  const missingFinalMessage = finalMessageId && !msgs.some((message) => message.id === finalMessageId);
+  const answerDraft = liveAnswer?.messageId && msgs.some((message) => message.id === liveAnswer.messageId)
+    ? "" : liveAnswer?.text ?? "";
+  useEffect(() => {
+    if (!activeConvId || !missingFinalMessage || sending || decidingId) return;
+    const controller = new AbortController();
+    api(`/api/conversations/${activeConvId}/messages`, { signal: controller.signal, headers: { "X-Organization-Id": orgId } })
+      .then((response) => { if (!controller.signal.aborted) setMsgs(response.messages); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activeConvId, missingFinalMessage, finalMessageId, sending, decidingId, orgId]);
+  const previewEvent=[...live].reverse().find(e=>e.kind.startsWith("preview."));
+  const hasPatch=shellApprovals.some(a=>a.conversationId===activeConvId&&a.toolName==="apply_patch"&&a.status==="executed");
+  const [available,setAvailable]=useState("");
+  useEffect(()=>{
+    if(!activeConvId||standaloneId||(!hasPatch&&!previewEvent))return;
+    let current=true;
+    api("/api/conversations/"+activeConvId+"/preview").then(r=>{
+      if(current)setAvailable(r.project?activeConvId:"");
+    }).catch(()=>{});
+    return ()=>{current=false};
+  },[activeConvId,standaloneId,hasPatch,previewEvent]);
+  const project = useCodingProject(standaloneId??(available===activeConvId?activeConvId:null), orgId);
+  const [recovering,recover]=useState(false);
+  async function recoverPreview(){
+    recover(true);
+    try{
+      await api("/api/conversations/"+activeConvId+"/preview",{method:"POST"});
+      setAvailable(activeConvId??"");
+      setProjectPanelOpen(true);
+    }catch(e){setErr((e as Error).message)}
+    finally{recover(false)}
+  }
+  const autoPreview=project?.previewSupported&&project.files.includes("index.html")?project.id+"/"+project.revision:null;
+  useEffect(()=>{
+    if(autoPreview)setProjectPanelOpen(true);
+  },[autoPreview]);
+  function activity(run:CodingRun){
+    const events=live.filter(e=>e.runId===run.id);
+    const decisions=shellApprovals.filter(a=>a.runId===run.id);
+    const executing=decisions.find(a=>a.status==="approved"||a.id===decidingId);
+    const updated={...run,status:executing?"running":run.status,events:run.events?.map(event=>{
+      if(event.status!=="approval_required")return event;
+      const a=decisions.find(a=>a.toolCallId===event.toolCallId);
+      if(!a)return !decisions.length&&run.status==="completed"&&!shellApprovals.some(v=>v.status==="pending")?{...event,status:"done",error:undefined}:event;
+      return {...event,status:a.status==="pending"?"approval_required":a.status==="executed"?"done":a.status==="approved"?"running":a.status,error:a.error};
+    })};
+    const canStop=["queued","running","retrying"].includes(run.status);
+    const stop=executing?.toolName==="command_run"?"/api/shell-approvals/"+executing.id+"/stop":canStop?"/api/coding-runs/"+run.id+"/stop":null;
+    const stopRun=canStop?async()=>{
+      setRunActionId(run.id);
+      try{
+        await api(`/api/coding-runs/${run.id}/stop`,{method:"POST"});
+        setCodingRuns(current=>current.map(item=>item.id===run.id?{...item,status:"cancelled"}:item));
+        setActiveRuns(current=>current.filter(item=>item.id!==run.id));
+      }catch(e){setErr((e as Error).message)}
+      finally{setRunActionId(null)}
+    }:undefined;
+    const resumeRun=run.canResume?async()=>{
+      setRunActionId(run.id);
+      try{
+        await api(`/api/coding-runs/${run.id}/resume`,{method:"POST",body:"{}"});
+        setCodingRuns(current=>current.map(item=>item.id===run.id?{...item,status:"queued",canResume:false}:item));
+        setActiveRuns(current=>[...current.filter(item=>item.id!==run.id),{...run,status:"queued",canResume:false}]);
+      }catch(e){setErr((e as Error).message)}
+      finally{setRunActionId(null)}
+    }:undefined;
+    return <div key={run.id} className="coding-live">
+      <ChatActivity run={updated} onStop={stopRun} onResume={resumeRun} actionBusy={runActionId===run.id}/>
+      {events.some(e=>e.kind==="diff.applied")&&<span className="chat-activity-meta">{new Set(events.filter(e=>e.kind==="diff.applied").flatMap(e=>e.payload.changes?.map(f=>f.path)??[])).size} file diubah</span>}
+      <TerminalLog events={events} stop={stop?()=>void api(stop,{method:"POST"}).catch(e=>setErr(e.message)):undefined}/>
+      <Diff changes={events.filter(e=>e.kind==="diff.applied"&&!e.payload.approval).flatMap(e=>e.payload.changes??[])}/>
+    </div>
+  }
+  const showProject = Boolean(project && projectPanelOpen && mobileTab === "chat");
   const dialogRef = useRef<HTMLElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const plusRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
+  const followChat=useRef(true);
+  useEffect(()=>{if(activeConvId)followChat.current=true},[activeConvId]);
   const dragDepth = useRef(0);
+
+  function chooseMode(mode: ChatMode) {
+    if (modeKey) {
+      localStorage.setItem(modeKey, mode);
+      setConversationModes((current) => ({ ...current, [modeKey]: mode }));
+    } else setDraftMode(mode);
+  }
+
+  function openArtifact(artifact: "picker" | Artifact, trigger?: HTMLElement | null) {
+    artifactTrigger.current = trigger ?? document.activeElement as HTMLElement | null;
+    closeMenu();
+    setSkillsOpen(false);
+    setGithubOpen(false);
+    setArtifactDialog(artifact);
+  }
+
+  function closeArtifact() {
+    setArtifactDialog(null);
+    const trigger = artifactTrigger.current;
+    requestAnimationFrame(() => (trigger?.isConnected ? trigger : textareaRef.current)?.focus());
+  }
+
+  function selectArtifacts(items: Artifact[]) {
+    setReferences((current) => [...new Map([...current, ...items].map((item) => [item.revisionId, item])).values()]);
+    closeArtifact();
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setReasoningOptions(["auto"]);
+    setReasoning("auto");
+    if (agent?.id && orgId) {
+      api<{ reasoningEfforts: ReasoningEffort[] }>(`/api/agents/${agent.id}/chat-options`, {
+        signal: controller.signal, headers: { "X-Organization-Id": orgId },
+      }).then((result) => {
+        if (!controller.signal.aborted) setReasoningOptions(result.reasoningEfforts);
+      }).catch(() => undefined);
+    }
+    return () => controller.abort();
+  }, [agent?.id, agent?.modelConfig?.model, agent?.modelConfig?.provider, agent?.modelConfig?.baseUrl, orgId]);
 
   const loadOrgs = useCallback(async () => {
     const d = await api("/api/organizations");
@@ -732,23 +879,26 @@ function Dashboard({
     loadAgents().catch(() => {});
   }, [loadAgents]);
 
-  const loadAgentData = useCallback(async () => {
+  const loadAgentData = useCallback(async (preferredConversation?: string) => {
     if (!agent) return;
     setLoadingData(true);
     try {
-    const [c, ch, m, s, t] = await Promise.all([
+    const [c, ch, m, s, t, ar] = await Promise.all([
       api(`/api/agents/${agent.id}/conversations`),
       api(`/api/agents/${agent.id}/channels`),
       api(`/api/agents/${agent.id}/memory`),
       api(`/api/agents/${agent.id}/skills`),
       api(`/api/agents/${agent.id}/tasks`),
+      api("/api/agent-runs/active").catch(() => ({ runs: [] })),
     ]);
     setConvs(c.conversations);
     setChannels(ch.channels);
     setMemory(m.memory);
     setSkills(s.skills);
     setTasks(t.tasks);
-    const active = c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
+    setActiveRuns(ar.runs ?? []);
+    const active = c.conversations.find((x: Any) => x.id === preferredConversation) ??
+      c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
     setActiveConvId(active?.id ?? null);
     if (active) {
       const md = await api(`/api/conversations/${active.id}/messages`);
@@ -778,7 +928,11 @@ function Dashboard({
   }, [agent]);
   useEffect(() => {
     setAttachments([]);
+    setReferences([]);
+    setArtifactDialog(null);
+    setDraftMode("plan");
     setPickedSkill(null);
+    setProjectPanelOpen(false);
     loadAgentData()
       .catch((e) => setErr(e.message))
       .finally(() => setLoadingData(false));
@@ -802,6 +956,9 @@ function Dashboard({
     if (!agent) return;
     const composed = text === undefined && !retry;
     const ready = attachments.filter((a) => a.status === "siap");
+    const turnReferences = composed
+      ? [...new Map([...references, ...ready.flatMap((item) => item.artifacts ?? [])].map((item) => [item.revisionId, item])).values()]
+      : [];
     if (composed && attachments.some((a) => a.status === "membaca")) return;
     let content: string;
     if (retry) content = "/retry";
@@ -811,7 +968,7 @@ function Dashboard({
         input.trim() ||
         (hasRepo
           ? "Siapkan repositori ini di workspace, lalu jelaskan struktur dan cara menjalankannya."
-          : ready.length
+          : ready.length || turnReferences.length
             ? "Baca lampiran ini dan ringkas isinya."
             : "");
       const blocks = ready
@@ -823,23 +980,63 @@ function Dashboard({
       content = body ? `${skillPrefix}${body}${blocks}` : "";
     } else content = text ?? "";
     if (!content.trim() || sending) return;
-    setInput("");
-    if (composed) {
-      setAttachments([]);
-      setPickedSkill(null);
+    if (turnReferences.length > 64 || turnReferences.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_BYTES) {
+      setErr("Lepas sebagian lampiran agar pesan memakai maksimal 64 artifact dan 400 KB.");
+      return;
     }
+    const hasRepository = composed && ready.some((item) => item.kind === "repo");
+    if (hasRepository && chatMode !== "agent") {
+      setErr("Pilih Agent untuk membuka repositori di workspace.");
+      return;
+    }
+    let conversationId = hasRepository && standaloneId ? null : activeConvId;
+    const temporaryId = crypto.randomUUID();
+    const mode = content.trim() === "/new" ? "plan" : chatMode;
+    const headers = { "X-Organization-Id": orgId, "Idempotency-Key": temporaryId };
+    setErr("");
     setSending(true);
-    setMsgs((p) => [
-      ...p,
-      { id: crypto.randomUUID(), role: "user", content, createdAt: new Date().toISOString() },
-    ]);
     try {
-      await api("/api/chat", {
+      if (!conversationId && !retry && content.trim() !== "/new") {
+        const row = await api<{ id: string }>(`/api/agents/${agent.id}/chat-conversation`, { method: "POST", headers, body: JSON.stringify({ content }) });
+        conversationId = row.id;
+        setActiveConvId(conversationId);
+        setMsgs([]);
+        setShellApprovals([]);
+        setCodingRuns([]);
+        setConvs((current) => [{ id: conversationId, mode, status: "active", title: content.slice(0, 60) }, ...current]);
+      }
+      setMsgs((p) => [
+        ...p,
+        { id: temporaryId, role: "user", content, mode, references: turnReferences, createdAt: new Date().toISOString() },
+      ]);
+      const result = await api("/api/chat", {
         method: "POST",
-        body: JSON.stringify({ agentId: agent.id, content, retry }),
+        headers,
+        body: JSON.stringify({
+          agentId: agent.id, conversationId: conversationId ?? undefined, content, retry,
+          mode, references: turnReferences.map((item) => item.revisionId), reasoningEffort: reasoning,
+        }),
       });
-      await loadAgentData();
+      if (composed || content.trim() === "/new") {
+        setInput((current) => current === input || content.trim() === "/new" ? "" : current);
+        setAttachments([]);
+        setReferences([]);
+        setPickedSkill(null);
+      }
+      if (result.status === "queued" && result.runId && result.conversationId) {
+        const queuedRun: CodingRun = {
+          id: result.runId,
+          status: "queued",
+          createdAt: new Date().toISOString(),
+        };
+        setCodingRuns((current) => current.some((run) => run.id === queuedRun.id) ? current : [...current, queuedRun]);
+        setActiveRuns((current) => current.some((run) => run.id === queuedRun.id)
+          ? current
+          : [...current, { ...queuedRun, conversationId: result.conversationId, agentId: agent.id } as CodingRun]);
+      }
+      await loadAgentData(result.conversationId ?? result.conversation.id);
     } catch (e: any) {
+      setMsgs((current) => current.filter((message) => message.id !== temporaryId));
       setErr(e.message);
     } finally {
       setSending(false);
@@ -847,6 +1044,12 @@ function Dashboard({
   }
 
   async function openConversation(conversation: Any) {
+    setReferences([]);
+    setAttachments([]);
+    setPickedSkill(null);
+    setArtifactDialog(null);
+    setInput("");
+    setProjectPanelOpen(false);
     const d = await api(`/api/conversations/${conversation.id}/messages`);
     setMsgs(d.messages);
     setActiveConvId(conversation.id);
@@ -871,7 +1074,7 @@ function Dashboard({
         body: JSON.stringify({ title }),
       });
       setConvs((current) =>
-        current.map((item) => (item.id === conversation.id ? d.conversation : item)),
+        current.map((item) => (item.id === conversation.id ? { ...item, ...d.conversation } : item)),
       );
       setEditingConvId(null);
       setEditingConvTitle("");
@@ -916,7 +1119,7 @@ function Dashboard({
     try {
       const d = await api(`/api/shell-approvals/${approval.id}/decide`, {
         method: "POST",
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision,baseVersion:approval.baseVersion }),
       });
       setShellApprovals((p) => p.map((a) => (a.id === approval.id ? d.approval : a)));
       setShellNotice(
@@ -924,9 +1127,10 @@ function Dashboard({
           ? "Perintah disetujui. Hasilnya tampil di percakapan."
           : "Perintah ditolak dan tidak dijalankan.",
       );
-      await loadAgentData();
+      await loadAgentData(approval.conversationId);
     } catch (e: any) {
       setErr(e.message);
+      await loadAgentData(approval.conversationId);
     } finally {
       setDecidingId(null);
     }
@@ -997,10 +1201,13 @@ function Dashboard({
   }, [settingsOpen, settingsSection]);
 
   const usedBytes = () =>
-    attachments.filter((a) => a.status !== "gagal").reduce((n, a) => n + a.bytes, 0);
+    attachments.filter((a) => a.status !== "gagal").reduce((n, a) => n + a.bytes, 0) +
+    references.reduce((n, artifact) => n + artifact.bytes, 0);
 
   async function addFiles(files: File[], folderName?: string) {
     if (files.length === 0) return;
+    let budget = MAX_TOTAL_BYTES - usedBytes();
+    const scope = selectionScope.current;
     const patch = (id: string, change: Partial<Attachment>) =>
       setAttachments((p) => p.map((a) => (a.id === id ? { ...a, ...change } : a)));
     if (folderName) {
@@ -1027,30 +1234,33 @@ function Dashboard({
         });
         return;
       }
-      const parts: Attachment["parts"] = [];
+      const artifacts: Artifact[] = [];
       let bytes = 0;
       let skipped = files.length - readable.length;
-      const budget = MAX_TOTAL_BYTES - usedBytes();
       for (const f of readable) {
-        if (f.size > MAX_FILE_BYTES || bytes + f.size > budget) {
+        if (selectionScope.current !== scope) return;
+        if (f.size > MAX_FILE_BYTES || f.size > budget || artifacts.length >= 64) {
           skipped += 1;
         } else {
           try {
             const rel = (f as Any).webkitRelativePath || f.name;
-            parts.push({ name: rel, text: await f.text() });
-            bytes += f.size;
+            const uploaded = await uploadArtifact(f, orgId, rel);
+            artifacts.push(uploaded);
+            bytes += uploaded.bytes;
+            budget -= uploaded.bytes;
           } catch {
             skipped += 1;
           }
         }
-        patch(id, { done: parts.length, bytes, skipped });
+        patch(id, { done: artifacts.length, bytes, skipped });
       }
-      if (parts.length === 0)
+      if (artifacts.length === 0)
         patch(id, { status: "gagal", error: "Semua file terlalu besar atau tidak terbaca." });
-      else patch(id, { status: "siap", parts, bytes, done: parts.length, skipped });
+      else patch(id, { status: "siap", artifacts, bytes, done: artifacts.length, skipped });
       return;
     }
     for (const f of files) {
+      if (selectionScope.current !== scope) return;
       const id = crypto.randomUUID();
       const base: Attachment = {
         id,
@@ -1077,7 +1287,7 @@ function Dashboard({
           ...p,
           { ...base, status: "gagal", error: `Lebih dari ${formatBytes(MAX_FILE_BYTES)}.` },
         ]);
-      } else if (usedBytes() + f.size > MAX_TOTAL_BYTES) {
+      } else if (f.size > budget) {
         setAttachments((p) => [
           ...p,
           {
@@ -1089,16 +1299,18 @@ function Dashboard({
       } else {
         setAttachments((p) => [...p, base]);
         try {
-          const textBody = await f.text();
-          patch(id, { status: "siap", done: 1, parts: [{ name: f.name, text: textBody }] });
-        } catch {
-          patch(id, { status: "gagal", error: "File tidak bisa dibaca." });
+          const uploaded = await uploadArtifact(f, orgId);
+          budget -= uploaded.bytes;
+          patch(id, { status: "siap", done: 1, artifacts: [uploaded] });
+        } catch (error) {
+          patch(id, { status: "gagal", error: (error as Error).message });
         }
       }
     }
   }
 
   function addRepo(pick: PickedRepo) {
+    chooseMode("agent");
     const { fullName, branch, canPush } = pick;
     const instruction = [
       `Repositori GitHub yang dipilih pengguna: ${fullName} (branch ${branch}).`,
@@ -1182,27 +1394,52 @@ function Dashboard({
   });
   useEffect(() => {
     const el = messagesRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [msgs.length, sending, shellApprovals.length, codingRuns]);
+    if (!el) return;
+    const observer=new MutationObserver(()=>{
+      if(followChat.current)el.scrollTop=el.scrollHeight;
+    });
+    observer.observe(el,{childList:true,subtree:true,characterData:true});
+    return ()=>observer.disconnect();
+  }, []);
 
   const transcript = groupTranscript(msgs, codingRuns, shellApprovals);
-  const hasRunningRun = codingRuns.some((run) => run.status === "running");
+  const hasRunningRun = codingRuns.some((run) => ["queued", "running", "retrying"].includes(run.status));
 
   useEffect(() => {
-    if (!activeConvId || (!sending && !hasRunningRun)) return;
+    if (!activeConvId || (!sending && !hasRunningRun && !decidingId)) return;
+    const controller=new AbortController();
     const timer = setInterval(() => {
-      api(`/api/conversations/${activeConvId}/coding-runs`)
-        .then((d) => setCodingRuns(d.runs ?? []))
+      api(`/api/conversations/${activeConvId}/coding-runs`,{signal:controller.signal})
+        .then(async (d) => {
+          const runs = d.runs ?? [];
+          setCodingRuns(runs);
+          if (!runs.some((run: CodingRun) => ["queued", "running", "retrying"].includes(run.status))) {
+            const messages = await api(`/api/conversations/${activeConvId}/messages`,{signal:controller.signal});
+            setMsgs(messages.messages ?? []);
+          }
+        })
         .catch(() => {});
-      api(`/api/conversations/${activeConvId}/shell-approvals`)
+      api(`/api/conversations/${activeConvId}/shell-approvals`,{signal:controller.signal})
         .then((d) => setShellApprovals(d.approvals ?? []))
         .catch(() => {});
     }, 1000);
-    return () => clearInterval(timer);
-  }, [activeConvId, sending, hasRunningRun]);
+    return () => {controller.abort();clearInterval(timer)};
+  }, [activeConvId, sending, hasRunningRun,decidingId]);
+  useEffect(() => {
+    if (!activeRuns.some((run) => ["queued", "running", "retrying"].includes(run.status))) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      api("/api/agent-runs/active", { signal: controller.signal })
+        .then((result) => setActiveRuns(result.runs ?? []))
+        .catch(() => undefined);
+    };
+    const timer = setInterval(refresh, 2000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [activeRuns]);
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if(el.value!==input)return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [input]);
@@ -1240,7 +1477,7 @@ function Dashboard({
   const busyReading = attachments.some((a) => a.status === "membaca");
   const readyCount = attachments.filter((a) => a.status === "siap").length;
   const canSend =
-    !!agent && !sending && !busyReading && (input.trim().length > 0 || readyCount > 0);
+    !!agent && !sending && !hasRunningRun && !busyReading && (input.trim().length > 0 || readyCount > 0 || references.length > 0);
   const filteredConvs = convs.filter((c: Any) =>
     (c.title ?? "Percakapan").toLowerCase().includes(convQuery.trim().toLowerCase()),
   );
@@ -1272,7 +1509,7 @@ function Dashboard({
       ]
     : [];
   return (
-    <div className="layout" data-mobile-tab={mobileTab}>
+    <div className="layout" data-mobile-tab={mobileTab} data-project-open={showProject || undefined}>
       <div className="rail" aria-label="Agent">
         <span className="rail-logo" aria-hidden="true">
           [LOGO]
@@ -1544,6 +1781,7 @@ function Dashboard({
               {filteredConvs.slice(0, convQuery ? 50 : 10).map((c: Any) => {
                 const title = c.title ?? "Percakapan";
                 const isEditing = editingConvId === c.id;
+                const hasActiveRun = activeRuns.some((run) => run.conversationId === c.id);
                 return (
                   <li key={c.id} className="conv-row">
                     {isEditing ? (
@@ -1609,6 +1847,7 @@ function Dashboard({
                             {agent ? initials(agent.name) : "K"}
                           </span>
                           <span className="conv-title">{title}</span>
+                          {hasActiveRun && <span className="conv-run-status">aktif</span>}
                           {c.status !== "active" && (
                             <span className="visually-hidden">(diarsipkan)</span>
                           )}
@@ -1679,9 +1918,15 @@ function Dashboard({
         <header>
           <p className="chat-top-hint">
             {agent && <strong>{agent.name}</strong>}
-            <span>Percakapan yang sama di dashboard dan Telegram</span>
+            <span>{project ? project.stack.label : standaloneId ? "Proyek standalone" : "Percakapan yang sama di dashboard dan Telegram"}</span>
           </p>
           <div className="chat-actions">
+            {!project&&hasPatch&&!standaloneId&&(!previewEvent||previewEvent.payload.message)&&<button className="ghost small" disabled={recovering} onClick={recoverPreview}>{recovering?"Memulihkan…":"Pulihkan preview"}</button>}
+            {project && (
+              <button ref={projectButton} type="button" className="ghost small"
+                aria-expanded={showProject} aria-controls={showProject ? "coding-project-panel" : undefined}
+                onClick={() => setProjectPanelOpen((open) => !open)}>{standaloneId?'Proyek':'Preview'}</button>
+            )}
             <button
               type="button"
               className="icon-button"
@@ -1761,7 +2006,7 @@ function Dashboard({
             {formatBytes(MAX_FILE_BYTES)} per file. Untuk folder, pakai menu +.
           </span>
         </div>
-        <div className="messages" ref={messagesRef}>
+        <div className="messages" ref={messagesRef} onScroll={event=>{const el=event.currentTarget;followChat.current=el.scrollHeight-el.clientHeight-el.scrollTop<60}}>
           {msgs.length === 0 && loadingData && agent && (
             <p className="loading-note" role="status">
               Memuat percakapan {agent.name}...
@@ -1802,7 +2047,8 @@ function Dashboard({
                       const p = parseUserMessage(m.content, skillNames);
                       return (
                         <div className="msg user">
-                          {(p.skill || p.attachments.length > 0) && (
+                          {m.mode && <span className="message-mode">{m.mode === "agent" ? "Agent" : "Plan"}</span>}
+                          {(p.skill || p.attachments.length > 0 || m.references?.length > 0) && (
                             <ul className="msg-attached" aria-label="Skill dan lampiran pesan ini">
                               {p.skill && (
                                 <li>
@@ -1818,6 +2064,14 @@ function Dashboard({
                                     <FileText size={13} aria-hidden="true" />
                                   )}
                                   {n.startsWith("github:") ? n.slice(7) : n}
+                                </li>
+                              ))}
+                              {m.references?.map((artifact: Artifact) => (
+                                <li key={artifact.revisionId}>
+                                  <button type="button" className="message-reference" onClick={() => openArtifact(artifact)}>
+                                    <FileText size={14} aria-hidden="true" />
+                                    <span>{artifact.name} · Versi {artifact.version}</span>
+                                  </button>
                                 </li>
                               ))}
                             </ul>
@@ -1845,6 +2099,7 @@ function Dashboard({
                     <div className="msg-col">
                       <div className="msg-head">
                         <strong>{agent ? agent.name : "Agent"}</strong>
+                        {m.mode && <span className="message-mode">{m.mode === "agent" ? "Agent" : "Plan"}</span>}
                         {agent && (
                           <span className="model-tag">
                             {agent.modelConfig.model
@@ -1855,9 +2110,7 @@ function Dashboard({
                       </div>
                       {messageIndex === turn.messages.length - 1 && (
                         <>
-                          {turn.runs.map((run) => (
-                            <ChatActivity key={run.id} run={run} />
-                          ))}
+                          {turn.runs.map(activity)}
                           {turn.approvals.length > 0 && (
                             <div className="shell-approvals">
                               {turn.approvals.map((a) => (
@@ -1872,7 +2125,7 @@ function Dashboard({
                                 >
                                   <div className="shell-card-head">
                                     <strong>
-                                      {a.kind === "coding" && a.status === "pending"
+                                      {a.kind==="coding"&&a.status==="failed"?"Operasi coding gagal":a.kind==="coding"&&a.status==="approved"?"Operasi sedang berjalan":a.kind==="coding"&&a.status==="expired"?"Persetujuan kedaluwarsa":a.kind === "coding" && a.status === "pending"
                                         ? "Operasi coding menunggu persetujuan"
                                         : a.kind === "coding" && a.status === "executed"
                                           ? "Operasi coding selesai dijalankan"
@@ -1898,7 +2151,7 @@ function Dashboard({
                                     {a.status === "pending" &&
                                       ` · berlaku sampai ${new Date(a.expiresAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}
                                   </p>
-                                  {a.result && <pre className="shell-result">{a.result}</pre>}
+                                  {a.toolName==="apply_patch"?<ApprovalDiff id={a.id} status={a.status} version={a.baseVersion}/>:a.result && <pre className="shell-result">{a.result}</pre>}
                                   {a.error && (
                                     <p className="error" role="alert">
                                       {a.error}
@@ -1908,7 +2161,7 @@ function Dashboard({
                                     <div className="shell-actions">
                                       <button
                                         type="button"
-                                        disabled={decidingId === a.id}
+                                        disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")}
                                         onClick={() => decideShellApproval(a, "approved")}
                                       >
                                         Setujui dan jalankan
@@ -1916,7 +2169,7 @@ function Dashboard({
                                       <button
                                         type="button"
                                         className="ghost"
-                                        disabled={decidingId === a.id}
+                                        disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")}
                                         onClick={() => decideShellApproval(a, "rejected")}
                                       >
                                         Tolak
@@ -1932,6 +2185,7 @@ function Dashboard({
                       <div className={`msg ${m.role}`}>
                         <AnswerMarkdown text={m.content} />
                       </div>
+                      {!!m.artifacts?.length && <ArtifactCards artifacts={m.artifacts} open={openArtifact} />}
                       <div className="msg-actions">
                         <span className="msg-actions-left">
                           <button
@@ -1978,9 +2232,7 @@ function Dashboard({
               )}
               {turn.messages.every((m) => m.role === "user") && (
                 <div className="turn-activity">
-                  {turn.runs.map((run) => (
-                    <ChatActivity key={run.id} run={run} />
-                  ))}
+                  {turn.runs.map(activity)}
                   {turn.approvals.length > 0 && (
                     <div className="shell-approvals">
                       {turn.approvals.map((a) => (
@@ -2002,12 +2254,13 @@ function Dashboard({
                             <span className="shell-status">{a.status}</span>
                           </div>
                           <code className="shell-command">{a.command || a.toolName || "Operasi coding"}</code>
+                          {a.toolName==="apply_patch"&&<ApprovalDiff id={a.id} status={a.status} version={a.baseVersion}/>}
                           {a.status === "pending" && (
                             <div className="shell-actions">
-                              <button type="button" disabled={decidingId === a.id} onClick={() => decideShellApproval(a, "approved")}>
+                              <button type="button" disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")} onClick={() => decideShellApproval(a, "approved")}>
                                 Setujui dan jalankan
                               </button>
-                              <button type="button" className="ghost" disabled={decidingId === a.id} onClick={() => decideShellApproval(a, "rejected")}>
+                              <button type="button" className="ghost" disabled={Boolean(decidingId)||codingRuns.some(run=>run.id===a.runId&&run.status==="running")} onClick={() => decideShellApproval(a, "rejected")}>
                                 Tolak
                               </button>
                             </div>
@@ -2020,16 +2273,24 @@ function Dashboard({
               )}
             </div>
           ))}
-          {transcript.trailingRuns.map((run) => (
-            <ChatActivity key={run.id} run={run} />
-          ))}
-          {sending && !hasRunningRun && (
-            <div className="typing" role="status" aria-label="Agent sedang berpikir">
-              <span />
-              <span />
-              <span />
+          {transcript.trailingRuns.map(activity)}
+          {previewEvent?.kind==="preview.building"&&<p role="status">Menyiapkan preview…</p>}
+          {previewEvent?.kind==="preview.unavailable"&&<p className="chat-activity-meta">Workspace ini tidak memiliki index.html di folder utama.</p>}
+          {previewEvent?.payload.message&&<p role="alert">{previewEvent.payload.message}</p>}
+          <TerminalLog events={live.filter(e=>!e.runId)}/>
+          {answerDraft && (
+            <div className="msg-row assistant" aria-busy={!liveAnswer?.messageId}>
+              <span className={`msg-avatar tone-${agentIndex}`} aria-hidden="true">{initials(agent?.name ?? "Agent")}</span>
+              <div className="msg-col">
+                <div className="msg-head"><strong>{agent?.name ?? "Agent"}</strong><span className="message-mode">Agent</span></div>
+                <div className="msg assistant"><AnswerMarkdown text={answerDraft} /></div>
+              </div>
             </div>
           )}
+          {sending && !answerDraft && <p className="turn-progress" role="status">
+            {[...live].reverse().find((event) => /^(?:tool\.started|tool\.completed|model\.waiting|run\.)/.test(event.kind))?.kind === "tool.started"
+              ? "Menjalankan tool…" : "Menunggu model…"}
+          </p>}
         </div>
         <div className="composer-wrap">
           <div className="composer-anchor">
@@ -2040,11 +2301,11 @@ function Dashboard({
                   role="menuitem"
                   onClick={() => {
                     closeMenu();
-                    fileInputRef.current?.click();
+                    openArtifact("picker", plusRef.current);
                   }}
                 >
                   <Paperclip size={16} aria-hidden="true" />
-                  <span>Tambah file teks</span>
+                  <span>Artifact</span>
                 </button>
                 <button
                   type="button"
@@ -2171,9 +2432,18 @@ function Dashboard({
               </section>
             )}
             <form className="composer" onSubmit={send}>
-              {(attachments.length > 0 || pickedSkill) && (
+              {(attachments.length > 0 || pickedSkill || references.length > 0) && (
                 <div className="composer-context" aria-label="Konteks pesan ini">
                   <ul className="attach-list">
+                    {references.map((artifact) => (
+                      <li key={artifact.revisionId} className="attach attach-siap">
+                        <span className="attach-icon"><FileText size={16} aria-hidden="true" /></span>
+                        <span className="attach-text"><strong>{artifact.name}</strong><span>Versi {artifact.version}</span></span>
+                        <button type="button" className="attach-remove" aria-label={`Lepas ${artifact.name} versi ${artifact.version}`} onClick={() => setReferences((current) => current.filter((item) => item.revisionId !== artifact.revisionId))}>
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
                     {attachments.map((a) => (
                       <li key={a.id} className={`attach attach-${a.status}`}>
                         <span className="attach-icon" aria-hidden="true">
@@ -2247,7 +2517,14 @@ function Dashboard({
               <textarea
                 ref={textareaRef}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  const { value, selectionStart } = e.target;
+                  const before = value.slice(0, selectionStart - 1);
+                  if (value.length === input.length + 1 && value[selectionStart - 1] === "@" && (!before || /\s$/.test(before))) {
+                    setInput(before + value.slice(selectionStart));
+                    openArtifact("picker", textareaRef.current);
+                  } else setInput(value);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
@@ -2267,7 +2544,7 @@ function Dashboard({
                   ref={plusRef}
                   className="composer-plus"
                   disabled={!agent}
-                  aria-label="Tambah file, folder, atau skill"
+                  aria-label="Tambah lampiran"
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onClick={() => setMenuOpen((o) => !o)}
@@ -2283,6 +2560,19 @@ function Dashboard({
                   }}
                   onOpenSettings={() => openSettings("pengaturan-agent")}
                 />
+                <label className="composer-choice">
+                  <span className="visually-hidden">Mode chat</span>
+                  <select value={chatMode} disabled={!agent || sending} onChange={(event) => chooseMode(event.target.value as ChatMode)}>
+                    <option value="plan">Plan</option>
+                    <option value="agent">Agent</option>
+                  </select>
+                </label>
+                <label className="composer-choice composer-reasoning">
+                  <span className="visually-hidden">Reasoning</span>
+                  <select value={reasoningOptions.includes(reasoning) ? reasoning : "auto"} disabled={!agent || sending || reasoningOptions.length === 1} onChange={(event) => setReasoning(event.target.value as ReasoningEffort)}>
+                    {reasoningOptions.map((value) => <option key={value} value={value}>{reasoningLabels[value]}</option>)}
+                  </select>
+                </label>
                 {pickedSkill && (
                   <button
                     type="button"
@@ -2319,6 +2609,8 @@ function Dashboard({
                     aria-label={
                       sending
                         ? "Mengirim pesan"
+                        : hasRunningRun
+                          ? "Agent sedang menyelesaikan pekerjaan"
                         : busyReading
                           ? "Menunggu lampiran dibaca"
                           : "Kirim pesan"
@@ -2329,18 +2621,6 @@ function Dashboard({
                 </span>
               </div>
             </form>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              tabIndex={-1}
-              accept={TEXT_EXTENSIONS.map((x) => `.${x}`).join(",")}
-              onChange={(e) => {
-                addFiles(Array.from(e.target.files ?? []));
-                e.target.value = "";
-              }}
-            />
             <input
               ref={folderInputRef}
               type="file"
@@ -2370,12 +2650,24 @@ function Dashboard({
             </div>
           )}
           <p className="composer-hint">
-            {msgs.length === 0
-              ? "Perintah: /new /stop /status /help /retry /skills /sethome /whoami."
-              : "Agent bisa membuat kesalahan. Periksa informasi penting."}
+            {chatMode === "plan" ? "Bahas ide atau simpan PRD. Ketik @ untuk memilih artifact." : "Kerjakan proyek atau file. Ketik @ untuk memilih artifact."}
           </p>
         </div>
       </main>
+      {artifactDialog && <ArtifactDialog
+        key={artifactDialog === "picker" ? "picker" : artifactDialog.revisionId}
+        orgId={orgId}
+        selected={[...references, ...attachments.flatMap((item) => item.artifacts ?? [])]}
+        revision={artifactDialog === "picker" ? undefined : artifactDialog}
+        onClose={closeArtifact}
+        onPick={selectArtifacts}
+      />}
+      {showProject && project && (
+        <ProjectPanel events={live} key={project.id} project={project} orgId={orgId} sending={sending} close={() => {
+          setProjectPanelOpen(false);
+          requestAnimationFrame(() => projectButton.current?.focus());
+        }} />
+      )}
 
       {deletingConv && (
         <div

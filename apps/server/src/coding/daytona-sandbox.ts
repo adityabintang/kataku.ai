@@ -3,8 +3,10 @@ import {
   DaytonaError,
   DaytonaNotFoundError,
   DaytonaRateLimitError,
+  Image,
   type Sandbox,
 } from "@daytona/sdk";
+import { fileURLToPath } from "node:url";
 
 const RETRYABLE_STATUS = new Set([408, 500, 502, 503, 504]);
 
@@ -61,20 +63,33 @@ export function createDaytonaClient(config: DaytonaConfig = loadDaytonaConfig())
   return new Daytona({ apiKey: config.apiKey, apiUrl: config.apiUrl });
 }
 
+export function frontendSnapshotImage() {
+  return Image.fromDockerfile(
+    fileURLToPath(new URL("../../coding-frontend.Dockerfile", import.meta.url)),
+  );
+}
+
 export async function createTaskSandbox(
   daytona: Daytona,
-  snapshot: string,
+  environment: string | Image,
   opts: TaskSandboxOptions,
 ): Promise<Sandbox> {
-  return withRetry(() =>
-    daytona.create({
-      snapshot,
-      language: "typescript",
-      labels: { app: "kataku", task: opts.taskId, user: opts.userId },
-      autoStopInterval: opts.autoStopMinutes ?? 15,
-      ...(opts.ephemeral ? { ephemeral: true } : { autoDeleteInterval: 60 }),
-      ttlMinutes: opts.ttlMinutes ?? 120,
-    }),
+  const params = {
+    language: "typescript" as const,
+    labels: { app: "kataku", task: opts.taskId, user: opts.userId },
+    autoStopInterval: opts.autoStopMinutes ?? 15,
+    ...(opts.ephemeral ? { ephemeral: true } : { autoDeleteInterval: 60 }),
+    ttlMinutes: opts.ttlMinutes ?? 120,
+  };
+  return withRetry(
+    () =>
+      typeof environment === "string"
+        ? daytona.create({ ...params, snapshot: environment })
+        : daytona.create(
+            { ...params, image: environment, resources: { cpu: 1, memory: 1, disk: 3 } },
+            { timeout: 180 },
+          ),
+    typeof environment === "string" ? 5 : 1,
   );
 }
 

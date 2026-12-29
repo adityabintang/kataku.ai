@@ -12,3 +12,4 @@ DESIGN.md
 PRD_kataku.ai.md
 AGENTS.md
 daytona-llms-full.txt
+/apps/server/kataku-backup-*.dump*

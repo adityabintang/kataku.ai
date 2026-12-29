@@ -1,3 +1,5 @@
+import { describeChanges, type Contents } from "../changes";
+import { streamCommand } from "../session";
 import {
   type Daytona,
   DaytonaError,
@@ -149,7 +151,9 @@ export class DaytonaWorkspace implements CodingWorkspace {
     const timeout = clampTimeout(input.timeoutMs);
     try {
       const cwd = resolveWorkspacePath(ROOT, input.cwd ?? ".");
-      const res = await this.run(input.command, cwd, timeout, opts?.signal);
+      const res = opts?.log
+        ? await streamCommand(this.sandbox, input.command, cwd, timeout, opts.log, opts.signal)
+        : await this.run(input.command, cwd, timeout, opts?.signal);
       const out = sanitizeOutput(res.result ?? "");
       return {
         ok: res.exitCode === 0,
@@ -240,32 +244,72 @@ export class DaytonaWorkspace implements CodingWorkspace {
     }
   }
 
+  private async contents(abs: string, opts?: RunOptions) {
+    try {
+      const data = await raceAbort(this.sandbox.fs.downloadFile(abs), opts?.signal);
+      if (data.length > MAX_READ_BYTES || data.includes(0))
+        throw new WorkspaceError("invalid_input", "File terlalu besar atau biner.");
+      return data.toString("utf8");
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
+  }
+
+  private async preparePatch(input: ApplyPatchInput, opts?: RunOptions) {
+    const old = new Map<string, string | null>();
+    const plan = await planPatch(ROOT, input.ops, async (abs) => {
+      const text = await this.contents(abs, opts);
+      old.set(abs, text);
+      return text;
+    });
+    const files: Contents[] = plan.map((c) => ({
+      path: c.rel,
+      before: old.get(c.abs) ?? null,
+      after: c.content ?? null,
+    }));
+    return { plan, files };
+  }
+
+  async propose(input: ApplyPatchInput, opts?: RunOptions) {
+    return describeChanges((await this.preparePatch(input, opts)).files);
+  }
+
   async applyPatch(input: ApplyPatchInput, opts?: RunOptions): Promise<ToolExecutionResult> {
     try {
-      const plan = await planPatch(ROOT, input.ops, async (abs) => {
-        try {
-          return (await raceAbort(this.sandbox.fs.downloadFile(abs), opts?.signal)).toString(
-            "utf8",
-          );
-        } catch (err) {
-          if (isNotFound(err)) return null;
-          throw err;
-        }
-      });
-      for (const c of plan) {
-        if (c.action === "delete") {
-          await this.sandbox.fs.deleteFile(c.abs);
-        } else {
-          const dir = c.abs.slice(0, c.abs.lastIndexOf("/"));
-          await this.sandbox.process.executeCommand(
-            `mkdir -p ${shellQuote(dir)}`,
-            ROOT,
-            undefined,
-            30,
-          );
-          await this.sandbox.fs.uploadFile(Buffer.from(c.content ?? "", "utf8"), c.abs);
-        }
+      const { plan, files } = await this.preparePatch(input, opts);
+      const proposal = describeChanges(files);
+      if (opts?.patchResult && opts.baseVersion !== proposal.version) {
+        opts.patchResult(proposal,true);
+        return toolError(
+          "patch_conflict",
+          "File berubah. Periksa diff terbaru dan setujui kembali.",
+        );
       }
+      const actual: Contents[] = [];
+      try {
+        for (const [i, c] of plan.entries()) {
+          if (c.action === "delete") {
+            await this.sandbox.fs.deleteFile(c.abs);
+          } else {
+            const dir = c.abs.slice(0, c.abs.lastIndexOf("/"));
+            await this.sandbox.process.executeCommand(
+              `mkdir -p ${shellQuote(dir)}`,
+              ROOT,
+              undefined,
+              30,
+            );
+            await this.sandbox.fs.uploadFile(Buffer.from(c.content ?? "", "utf8"), c.abs);
+          }
+          const after = await this.contents(c.abs, opts);
+          actual.push({ ...files[i]!, after });
+          if (after !== files[i]!.after)
+            throw new WorkspaceError("patch_conflict", "Isi file tidak sesuai setelah disimpan.");
+        }
+      } finally {
+        if (actual.length) opts?.patchResult?.(describeChanges(actual));
+      }
+      opts?.appliedFiles?.(actual);
       return {
         ok: true,
         data: plan.map((c) => ({ path: c.rel, action: c.action, created: c.created })),

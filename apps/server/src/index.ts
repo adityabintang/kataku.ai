@@ -1,15 +1,22 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { cors } from "hono/cors";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { streamSSE } from "hono/streaming";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { agentRuntimeConfig } from "./agent-runtime/config";
+import { ActiveRunConflictError, enqueuePersistentRun, resumeRun, requestStop } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
+import { artifactRoutes } from "./artifact-routes";
+import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
 import { getOwnedAgent, isOrgOwner, requireAuth, requireOrg } from "./auth";
-import { getCodingRuntime } from "./coding/runtime";
+import { decideCoding,stopApproval } from "./coding/approval";
+import { projectRoutes } from "./coding/project-routes";
 import { config, smtpEnabled } from "./config";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
 import { sql } from "./db";
 import { chatWithAgent, mapAgent, mapMessage, stopRun } from "./engine";
+import { supportedReasoningEfforts, type ReasoningEffort } from "./llm";
 import { normalizeMarkdownAnswer } from "./markdown";
 import { sendMail } from "./mailer";
 import {
@@ -56,7 +63,7 @@ app.use(
   cors({
     origin: config.appUrl,
     credentials: true,
-    allowHeaders: ["Content-Type", "Authorization", "X-Organization-Id", "X-Api-Key"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Organization-Id", "X-Api-Key", "Idempotency-Key"],
     allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
   }),
 );
@@ -853,13 +860,17 @@ app.post("/api/agents/:id/tasks", requireAuth, requireOrg, async (c) => {
 });
 
 // ---------- Chat / conversations ----------
+app.route("/", projectRoutes);
+app.route("/", artifactRoutes);
 app.get("/api/agents/:id/conversations", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
   const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);
   if (!agent) return c.json({ error: "Agent not found" }, 404);
   const rows = await sql<
     any[]
-  >`SELECT * FROM conversations WHERE agent_id=${agent.id} AND user_id=${u.id} ORDER BY updated_at DESC LIMIT 50`;
+  >`SELECT cv.*, p.mode AS project_mode FROM conversations cv
+    LEFT JOIN coding_projects p ON p.conversation_id=cv.id
+    WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} ORDER BY cv.updated_at DESC LIMIT 50`;
   return c.json({
     conversations: rows.map((r) => ({
       id: r.id,
@@ -868,6 +879,8 @@ app.get("/api/agents/:id/conversations", requireAuth, requireOrg, async (c) => {
       userId: r.user_id,
       title: r.title,
       status: r.status,
+      projectMode: r.project_mode,
+      mode: r.chat_mode ?? null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     })),
@@ -875,14 +888,17 @@ app.get("/api/agents/:id/conversations", requireAuth, requireOrg, async (c) => {
 });
 app.get("/api/conversations/:id/messages", requireAuth, async (c) => {
   const u = c.get("user");
+  if (!z.uuid().safeParse(c.req.param("id")).success) return bad(c);
   const conv = await sql<
     any[]
-  >`SELECT * FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} LIMIT 1`;
+  >`SELECT cv.* FROM conversations cv JOIN organization_members m ON m.organization_id=cv.organization_id
+    AND m.user_id=cv.user_id WHERE cv.id=${c.req.param("id")!} AND cv.user_id=${u.id} LIMIT 1`;
   if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
   const rows = await sql<
     any[]
   >`SELECT * FROM messages WHERE conversation_id=${conv[0].id} ORDER BY created_at`;
-  return c.json({ messages: rows.map(mapMessage) });
+  const links = await loadMessageArtifacts({ orgId: conv[0].organization_id, userId: u.id }, rows.map((row) => row.id));
+  return c.json({ messages: rows.map((row) => ({ ...mapMessage(row), ...links.get(row.id) })) });
 });
 app.patch("/api/conversations/:id", requireAuth, async (c) => {
   const b = parse(
@@ -916,30 +932,124 @@ app.delete("/api/conversations/:id", requireAuth, async (c) => {
   if (!rows[0]) return c.json({ error: "Conversation not found" }, 404);
   return c.json({ ok: true });
 });
+app.post("/api/agents/:id/chat-conversation",requireAuth,requireOrg,async c=>{
+  const user=c.get("user").id,org=c.get("orgId");
+  const agent=await getOwnedAgent(user,org,c.req.param("id")!);
+  if(!agent)return c.json({error:"Agent tidak ditemukan."},404);
+  const body=await c.req.json();
+  const [row]=await sql`INSERT INTO conversations(organization_id,agent_id,user_id,title)
+    VALUES(${org},${agent.id},${user},${String(body.content??"").slice(0,60)}) RETURNING id`;
+  return c.json(row);
+});
 app.post("/api/chat", requireAuth, requireOrg, async (c) => {
   const b = parse(
-    z.object({ agentId: z.string(), content: z.string().min(1), retry: z.boolean().optional() }),
+    z.object({
+      agentId: z.uuid(), content: z.string().min(1), retry: z.boolean().optional(),
+      conversationId: z.uuid().optional(),
+      mode: z.enum(["plan", "agent"]).optional(),
+      references: z.array(z.uuid().transform((id) => id.toLowerCase())).max(artifactReferenceLimit).optional(),
+      reasoningEffort: z.enum(["auto", "none", "low", "medium", "high", "max"]).optional(),
+    }),
     await c.req.json().catch(() => null),
   );
   if (!b) return bad(c);
   const u = c.get("user");
   const agent = await getOwnedAgent(u.id, c.get("orgId"), b.agentId);
   if (!agent) return c.json({ error: "Agent not found" }, 404);
+  if (b.conversationId) {
+    const [conversation] = await sql`
+      SELECT id FROM conversations WHERE id=${b.conversationId} AND agent_id=${agent.id}
+        AND organization_id=${c.get("orgId")} AND user_id=${u.id}`;
+    if (!conversation) return c.json({ error: "Percakapan tidak ditemukan." }, 404);
+  }
   let content = b.content;
+  let mode = b.mode;
+  let reasoningEffort: ReasoningEffort | undefined = b.reasoningEffort;
+  let revisionIds = [...new Set<string>(b.references ?? [])];
+  let conversationId = b.conversationId;
   if (b.retry || content.trim() === "/retry") {
     const last = await sql<
       any[]
-    >`SELECT m.content FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} AND m.role='user' ORDER BY m.created_at DESC LIMIT 1`;
+    >`SELECT m.id,m.conversation_id,m.content,m.chat_mode,m.reasoning_effort
+      FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
+      WHERE cv.agent_id=${agent.id} AND cv.user_id=${u.id} AND cv.organization_id=${c.get("orgId")} AND m.role='user'
+        ${b.conversationId ? sql`AND cv.id=${b.conversationId}` : sql`AND NOT EXISTS (
+          SELECT 1 FROM coding_projects p WHERE p.conversation_id=cv.id
+        )`} ORDER BY m.created_at DESC LIMIT 1`;
     if (!last[0]) return c.json({ error: "Nothing to retry" }, 400);
     content = last[0].content;
+    conversationId = last[0].conversation_id;
+    mode = last[0].chat_mode ?? undefined;
+    reasoningEffort = last[0].reasoning_effort ?? undefined;
+    const links = await loadMessageArtifacts({ orgId: c.get("orgId"), userId: u.id }, [last[0].id]);
+    revisionIds = links.get(last[0].id)?.references.map((ref) => ref.revisionId) ?? [];
+  }
+  const cfg = agent.model_config ?? {};
+  if (reasoningEffort && !supportedReasoningEfforts(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl).includes(reasoningEffort)) {
+    return c.json({ error: "Model aktif tidak mendukung pilihan reasoning tersebut." }, 400);
+  }
+  const scope = { orgId: c.get("orgId"), userId: u.id };
+  let references: Awaited<ReturnType<typeof loadArtifactReferences>>;
+  try {
+    references = await loadArtifactReferences(scope, revisionIds);
+  } catch (error) {
+    if (error instanceof ArtifactError) return c.json({ error: error.message }, error.status);
+    throw error;
+  }
+  if (agentRuntimeConfig.enabled && mode === "agent") {
+    if (!conversationId) {
+      const conversations = await sql<any[]>`
+        INSERT INTO conversations (organization_id, agent_id, user_id, title)
+        VALUES (${c.get("orgId")}, ${agent.id}, ${u.id}, ${content.slice(0, 60)})
+        RETURNING id`;
+      conversationId = conversations[0].id;
+    }
+    const requestId = c.req.header("idempotency-key")?.trim().slice(0, 200) || randomUUID();
+    let queued: Awaited<ReturnType<typeof enqueuePersistentRun>>;
+    try {
+      queued = await enqueuePersistentRun({
+        organizationId: c.get("orgId"),
+        userId: u.id,
+        agentId: agent.id,
+        conversationId,
+        requestId,
+        content,
+        source: "dashboard",
+        initialState: {
+          objective: content,
+          messages: [],
+          model: {
+            provider: cfg.provider ?? "custom",
+            id: cfg.model ?? "",
+            baseUrl: cfg.baseUrl,
+          },
+          mode,
+          reasoningEffort,
+          round: 0,
+          referenceRevisionIds: revisionIds,
+        },
+      });
+    } catch (error) {
+      if (error instanceof ActiveRunConflictError) {
+        return c.json({ error: error.message, runId: error.runId }, 409);
+      }
+      throw error;
+    }
+    return c.json(
+      { conversationId, runId: queued.runId, status: "queued", duplicate: !queued.created },
+      202,
+    );
   }
   const result = await chatWithAgent({
-    orgId: c.get("orgId"),
-    userId: u.id,
+    ...scope,
     agent,
     content,
     source: "dashboard",
     channelRole: "owner",
+    conversationId,
+    mode,
+    references,
+    reasoningEffort,
   });
   return c.json({
     conversation: result.conversation,
@@ -947,6 +1057,13 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
     toolEvents: result.toolEvents,
     codingRunId: result.codingRunId ?? null,
   });
+});
+app.get("/api/agents/:id/chat-options", requireAuth, requireOrg, async (c) => {
+  if (!z.uuid().safeParse(c.req.param("id")).success) return bad(c);
+  const agent = await getOwnedAgent(c.get("user").id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent not found" }, 404);
+  const cfg = agent.model_config ?? {};
+  return c.json({ reasoningEfforts: supportedReasoningEfforts(cfg.provider ?? "custom", cfg.model ?? "", cfg.baseUrl) });
 });
 app.post("/api/chat/stop", requireAuth, requireOrg, async (c) => {
   const b: any = await c.req.json().catch(() => ({}));
@@ -960,7 +1077,10 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
   >`SELECT id FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${c.get("user").id} LIMIT 1`;
   if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
   const rows = await sql<any[]>`
-    SELECT id, conversation_id, agent_id, status, rounds, workspace_id, events, error, created_at, updated_at, completed_at, assistant_message_id
+    SELECT id, conversation_id, agent_id, status, rounds, workspace_id, events, error,
+           created_at, updated_at, completed_at, assistant_message_id, retry_at,
+           last_progress_at, completion_reason, failure_code, checkpoint_version,
+           compaction_count, recovery_count
     FROM coding_runs
     WHERE conversation_id=${c.req.param("id")!}
       AND organization_id=${c.get("orgId")}
@@ -980,6 +1100,14 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
       updatedAt: r.updated_at,
       completedAt: r.completed_at,
       assistantMessageId: r.assistant_message_id ?? null,
+      retryAt: r.retry_at,
+      lastProgressAt: r.last_progress_at,
+      completionReason: r.completion_reason,
+      failureCode: r.failure_code,
+      checkpointVersion: Number(r.checkpoint_version ?? 0),
+      compactionCount: r.compaction_count,
+      recoveryCount: r.recovery_count,
+      canResume: Number(r.checkpoint_version ?? 0) > 0 && ["failed", "paused", "waiting_input"].includes(r.status),
     })),
   });
 });
@@ -993,23 +1121,112 @@ app.get("/api/coding-runs/:id/events", requireAuth, requireOrg, async (c) => {
       AND user_id=${c.get("user").id}
     LIMIT 1`;
   if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
-  return c.json(rows[0]);
+  if (!c.req.header("accept")?.includes("text/event-stream")) return c.json(rows[0]);
+  const parsedAfter = Number(c.req.query("after") ?? "0");
+  let cursor = Number.isSafeInteger(parsedAfter) && parsedAfter >= 0 ? parsedAfter : 0;
+  return streamSSE(c, async (stream) => {
+    while (!stream.closed) {
+      const events = await sql<any[]>`
+        SELECT seq, kind, payload, created_at
+        FROM coding_run_events
+        WHERE run_id=${c.req.param("id")!}
+          AND organization_id=${c.get("orgId")}
+          AND user_id=${c.get("user").id}
+          AND seq > ${cursor}
+        ORDER BY seq
+        LIMIT 200`;
+      for (const event of events) {
+        cursor = Number(event.seq);
+        await stream.writeSSE({
+          id: String(event.seq),
+          event: event.kind,
+          data: JSON.stringify({ ...event.payload, createdAt: event.created_at }),
+        });
+      }
+      if (events.length === 200) continue;
+      const statuses = await sql<any[]>`
+        SELECT status FROM coding_runs
+        WHERE id=${c.req.param("id")!}
+          AND organization_id=${c.get("orgId")}
+          AND user_id=${c.get("user").id}`;
+      if (!statuses[0] || ["completed", "failed", "cancelled"].includes(statuses[0].status)) break;
+      await stream.sleep(1_000);
+    }
+  });
 });
 
 app.post("/api/coding-runs/:id/stop", requireAuth, requireOrg, async (c) => {
   const rows = await sql<any[]>`
-    SELECT agent_id, user_id, status
+    SELECT agent_id, user_id
     FROM coding_runs
     WHERE id=${c.req.param("id")!}
       AND organization_id=${c.get("orgId")}
       AND user_id=${c.get("user").id}
     LIMIT 1`;
   if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
-  if (rows[0].status === "running") {
-    stopRun(rows[0].agent_id, rows[0].user_id);
-    await sql`UPDATE coding_runs SET status='cancelled', updated_at=now(), completed_at=now() WHERE id=${c.req.param("id")!}`;
-  }
-  return c.json({ ok: true });
+  stopRun(rows[0].agent_id, rows[0].user_id);
+  const stopped = await requestStop(c.get("orgId"), c.get("user").id, c.req.param("id")!);
+  return c.json({ ok: stopped });
+});
+
+app.get("/api/coding-runs/:id", requireAuth, requireOrg, async (c) => {
+  const rows = await sql<any[]>`
+    SELECT id, conversation_id, agent_id, status, rounds, workspace_id,
+           checkpoint_version, last_progress_at, completion_reason, failure_code,
+           input_tokens, output_tokens, total_tokens, usage_estimated,
+           compaction_count, recovery_count, retry_at, stop_requested_at,
+           created_at, updated_at, completed_at
+    FROM coding_runs
+    WHERE id=${c.req.param("id")!}
+      AND organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+    LIMIT 1`;
+  if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
+  const row = rows[0];
+  return c.json({
+    ...row,
+    canResume: row.checkpoint_version > 0 && ["failed", "paused", "waiting_input"].includes(row.status),
+  });
+});
+
+app.post("/api/coding-runs/:id/resume", requireAuth, requireOrg, async (c) => {
+  const body = parse(
+    z.object({ instruction: z.string().max(4_000).optional() }),
+    await c.req.json().catch(() => ({})),
+  );
+  if (!body) return bad(c);
+  const resumed = await resumeRun({
+    organizationId: c.get("orgId"),
+    userId: c.get("user").id,
+    runId: c.req.param("id")!,
+    instruction: body.instruction,
+  });
+  if (!resumed) return c.json({ error: "Run tidak dapat dilanjutkan dari checkpoint." }, 409);
+  return c.json({ ok: true, status: "queued" }, 202);
+});
+
+app.get("/api/agent-runs/active", requireAuth, requireOrg, async (c) => {
+  const rows = await sql<any[]>`
+    SELECT id, conversation_id, agent_id, status, rounds, last_progress_at,
+           retry_at, created_at, updated_at
+    FROM coding_runs
+    WHERE organization_id=${c.get("orgId")}
+      AND user_id=${c.get("user").id}
+      AND status IN ('queued', 'running', 'retrying', 'waiting', 'waiting_input')
+    ORDER BY created_at DESC`;
+  return c.json({
+    runs: rows.map((row) => ({
+      id: row.id,
+      conversationId: row.conversation_id,
+      agentId: row.agent_id,
+      status: row.status,
+      rounds: row.rounds,
+      lastProgressAt: row.last_progress_at,
+      retryAt: row.retry_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  });
 });
 
 // ---------- GitHub (GitHub App, user authorization) ----------
@@ -1119,17 +1336,22 @@ const mapShellApproval = (r: any) => ({
   kind: r.kind ?? "shell",
   toolName: r.tool_name ?? null,
   workspaceId: r.workspace_id ?? null,
+  runId:r.run_id,toolCallId:r.tool_call_id,baseVersion:r.base_version,
 });
 
 async function expireStaleApprovals(conversationId: string) {
   await sql`UPDATE shell_approvals SET status='expired' WHERE conversation_id=${conversationId} AND status='pending' AND expires_at <= now()`;
+  await sql`UPDATE coding_runs r SET status='cancelled',continuation=NULL,completed_at=now()
+    WHERE r.conversation_id=${conversationId} AND r.status='waiting'
+    AND NOT EXISTS(SELECT 1 FROM shell_approvals a WHERE a.run_id=r.id AND a.status IN ('pending','approved'))
+    AND EXISTS(SELECT 1 FROM shell_approvals a WHERE a.run_id=r.id AND a.status='expired')`;
 }
 
-app.get("/api/conversations/:id/shell-approvals", requireAuth, async (c) => {
+app.get("/api/conversations/:id/shell-approvals", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
   const conv = await sql<
     any[]
-  >`SELECT * FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} LIMIT 1`;
+  >`SELECT * FROM conversations WHERE id=${c.req.param("id")!} AND user_id=${u.id} AND organization_id=${c.get("orgId")} LIMIT 1`;
   if (!conv[0]) return c.json({ error: "Conversation not found" }, 404);
   await expireStaleApprovals(conv[0].id);
   const rows = await sql<
@@ -1138,9 +1360,16 @@ app.get("/api/conversations/:id/shell-approvals", requireAuth, async (c) => {
   return c.json({ approvals: rows.map(mapShellApproval) });
 });
 
+app.post("/api/shell-approvals/:id/stop",requireAuth,requireOrg,async c=>{
+  const [a]=await sql`SELECT id FROM shell_approvals WHERE id=${c.req.param("id")!} AND user_id=${c.get("user").id}
+    AND organization_id=${c.get("orgId")} AND status='approved' AND kind='coding'`;
+  if(!a)return c.json({error:"Operasi tidak aktif."},404);
+  stopApproval(a.id);
+  return c.json({ok:true});
+});
 app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) => {
   const b = parse(
-    z.object({ decision: z.enum(["approved", "rejected"]) }),
+    z.object({ decision: z.enum(["approved", "rejected"]),baseVersion:z.string().nullish() }),
     await c.req.json().catch(() => null),
   );
   if (!b) return bad(c);
@@ -1157,6 +1386,14 @@ app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) =
     await sql`UPDATE shell_approvals SET status='expired' WHERE id=${approval.id}`;
     return c.json({ error: "Persetujuan ini sudah kedaluwarsa." }, 409);
   }
+  if(approval.kind==="coding"){
+    if(b.decision==="approved"&&approval.base_version&&b.baseVersion!==approval.base_version)
+      return c.json({error:"Diff berubah. Periksa perubahan terbaru."},409);
+    const error=await decideCoding(approval,b.decision==="approved");
+    if(error)return c.json({error},409);
+    const [latest]=await sql`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
+    return c.json({approval:mapShellApproval(latest)});
+  }
   if (b.decision === "rejected") {
     await sql`UPDATE shell_approvals SET status='rejected', decided_at=now() WHERE id=${approval.id}`;
     await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${normalizeMarkdownAnswer(`Perintah ditolak dan tidak dijalankan: \`${approval.command}\``)}, 'dashboard')`;
@@ -1164,44 +1401,6 @@ app.post("/api/shell-approvals/:id/decide", requireAuth, requireOrg, async (c) =
     return c.json({ approval: mapShellApproval(after[0]) });
   }
   await sql`UPDATE shell_approvals SET status='approved', decided_at=now() WHERE id=${approval.id}`;
-  if (approval.kind === "coding") {
-    let result: any;
-    try {
-      result = JSON.parse(
-        await getCodingRuntime().runApproved(
-          approval.tool_name,
-          approval.tool_args,
-          {
-            orgId: approval.organization_id,
-            agentId: approval.agent_id,
-            userId: approval.user_id,
-            conversationId: approval.conversation_id,
-          },
-          undefined,
-          approval.workspace_id,
-        ),
-      );
-    } catch (err) {
-      result = {
-        ok: false,
-        error: { code: "backend_error", message: err instanceof Error ? err.message : String(err) },
-      };
-    }
-    const output = result.stdout ?? JSON.stringify(result);
-    const failed = !result.ok;
-    await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? (result.error?.message ?? output) : null}, executed_at=now() WHERE id=${approval.id}`;
-    const readable =
-      typeof result.stdout === "string" && result.stdout.trim()
-        ? result.stdout.trim()
-        : failed
-          ? (result.error?.message ?? "Operasi gagal dijalankan.")
-          : "Operasi selesai dijalankan. Detailnya ada di kartu persetujuan di atas.";
-    const summary = failed ? `Operasi coding gagal: ${readable}` : readable;
-    await sql`INSERT INTO messages (conversation_id, role, content, source) VALUES (${approval.conversation_id}, 'assistant', ${normalizeMarkdownAnswer(summary)}, 'dashboard')`;
-    await sql`UPDATE conversations SET updated_at=now() WHERE id=${approval.conversation_id}`;
-    const after = await sql<any[]>`SELECT * FROM shell_approvals WHERE id=${approval.id}`;
-    return c.json({ approval: mapShellApproval(after[0]) });
-  }
   const output = await runShellCommand(approval.command);
   const failed = output.startsWith("Perintah gagal dijalankan:");
   await sql`UPDATE shell_approvals SET status=${failed ? "failed" : "executed"}, result=${output}, error=${failed ? output : null}, executed_at=now() WHERE id=${approval.id}`;
@@ -1402,7 +1601,15 @@ app.post("/webhooks/github", async (c) => {
 });
 
 startScheduler();
-export default { port: config.port, fetch: app.fetch };
+export default {
+  port: config.port,
+  fetch(request: Request, server?: Bun.Server<undefined>) {
+    if (request.method === "POST" && /^\/api\/(?:chat|agents\/[^/]+\/projects|shell-approvals\/[^/]+\/decide|conversations\/[^/]+\/preview)$/.test(new URL(request.url).pathname)) {
+      server?.timeout(request, 255);
+    }
+    return app.fetch(request);
+  },
+};
 console.log(
   `kataku server listening on :${config.port} (SMTP ${smtpEnabled() ? "on" : "off — verification disabled"})`,
 );

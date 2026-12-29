@@ -91,6 +91,33 @@ Jalankan smoke test Daytona secara manual setelah konfigurasi:
 bun run --cwd apps/server smoke:daytona
 ```
 
+Di dashboard, pilih **Buat proyek** sebelum mengirim brief untuk memulai percakapan
+standalone. Panel **Proyek** menampilkan file, unduhan ZIP, dan preview jika runtime
+tersedia. Preview HTML menggunakan snapshot Daytona standar. Untuk React, Vue,
+Svelte, dan Vanilla Vite, Daytona menyiapkan image dari
+`apps/server/coding-frontend.Dockerfile`. Dengan key yang memiliki izin membaca
+dan membuat snapshot bernama, Anda juga bisa menjalankan perintah berikut
+dan mengisi `DAYTONA_FRONTEND_SNAPSHOT` dengan nama yang dihasilkan.
+
+```powershell
+bun run --cwd apps/server setup:frontend-snapshot
+```
+
+Jika Daytona menampilkan konfirmasi saat preview dibuka, pilih **I Understand, Continue**
+di dalam panel.
+
+Untuk pindah framework dalam percakapan yang sama, kirim `/migrate Vue + Vite`
+atau stack tujuan lain. Periksa usulan stack, lalu kirim perintah konfirmasi yang
+muncul di chat. Perubahan disimpan sebagai satu revisi setelah agent menyiapkan
+file migrasi. Perubahan pada proyek selama menunggu konfirmasi membatalkan usulan.
+
+Isi `PROJECT_R2_ENDPOINT`, `PROJECT_R2_BUCKET`, `PROJECT_R2_ACCESS_KEY_ID`, dan
+`PROJECT_R2_SECRET_ACCESS_KEY` di konfigurasi server untuk menyimpan manifest
+revisi di bucket R2 privat. Jika seluruh pengaturan R2 kosong, source revisi
+terbaru disimpan di PostgreSQL.
+Berikan izin list dan delete untuk bucket proyek agar server dapat membersihkan
+manifest setelah percakapan dihapus.
+
 ## Memory dari aplikasi eksternal (REST API dan MCP)
 
 Memory tiap agent bisa diakses aplikasi lain dengan API key per agent. Buat key di dashboard: pilih agent, buka Pengaturan, bagian **Koneksi eksternal (API dan MCP)**, beri nama, centang scope, lalu simpan key yang tampil sekali. Key disimpan server sebagai hash SHA-256 dan bisa dicabut kapan saja dari panel yang sama.

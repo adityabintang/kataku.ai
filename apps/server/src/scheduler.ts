@@ -1,8 +1,17 @@
+import { sweepProjectSourceCleanup } from "./coding/projects";
 import { sql } from "./db";
 import { deliverProactive } from "./telegram";
 
 // Minimal scheduler: every 30s run due one-shot tasks (schedule is ISO datetime) and deliver via home channel.
 export function startScheduler() {
+  setInterval(() => {
+    void sweepProjectSourceCleanup().catch((error) =>
+      console.error(
+        "Project cleanup scheduler failed",
+        error instanceof Error ? error.name : "unknown",
+      ),
+    );
+  }, 30_000);
   setInterval(async () => {
     try {
       const due = await sql<

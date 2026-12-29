@@ -1,10 +1,10 @@
-import type { LLMMessage, LLMProvider, ToolCall, ToolDef } from "../llm";
+import type { LLMMessage, LLMProvider, ReasoningEffort, ToolCall, ToolDef } from "../llm";
 import { stripTerminalControls } from "../terminal";
 
-export type CodingRunStatus = "running" | "completed" | "cancelled" | "failed";
+export type CodingRunStatus = "running" | "completed" | "cancelled" | "failed" | "waiting" | "waiting_input" | "paused" | "retrying" | "queued";
 
 export interface CodingRunEvent {
-  type: "started" | "tool_started" | "tool_finished" | "completed" | "cancelled" | "failed";
+  type: "started" | "tool_started" | "tool_finished" | "completed" | "cancelled" | "failed" | "waiting_input";
   toolName?: string;
   toolCallId?: string;
   status?: string;
@@ -99,7 +99,10 @@ export function summarizeToolOutput(output: string): {
       parsed.error && typeof parsed.error === "object"
         ? String((parsed.error as Record<string, unknown>).message ?? "")
         : "";
-    if (typeof parsed.stdout === "string" && parsed.stdout.trim()) {
+    if (
+      typeof parsed.stdout === "string" &&
+      (parsed.stdout.trim() || typeof parsed.exitCode === "number")
+    ) {
       return {
         output: clip(parsed.stdout),
         ...(typeof parsed.exitCode === "number" ? { exitCode: parsed.exitCode } : {}),
@@ -125,10 +128,21 @@ export interface CodingAgentLoopInput {
   apiKey: string;
   model: string;
   baseUrl?: string;
+  reasoningEffort?: ReasoningEffort;
   maxRounds: number;
+  continueAfterRoundLimit?: boolean;
+  stallRepeatLimit?: number;
+  stallRecoveryLimit?: number;
+  pauseForApproval?: boolean;
+  requireFinalAnswer?: boolean;
+  clarificationToolName?: string;
   signal?: AbortSignal;
   runTool: (call: ToolCall) => Promise<string>;
   onEvent?: (event: CodingRunEvent) => void;
+  onModelWait?: () => Promise<void>;
+  onModelText?: (delta: string) => Promise<void>;
+  onModelResult?: (result: Awaited<ReturnType<LLMProvider["chat"]>>, durationMs: number) => Promise<void>;
+  onRoundComplete?: (messages: LLMMessage[], rounds: number) => Promise<void>;
 }
 
 export interface CodingAgentLoopResult {
@@ -136,8 +150,9 @@ export interface CodingAgentLoopResult {
   messages: LLMMessage[];
   toolEvents: { name: string; status: string }[];
   rounds: number;
-  status: Exclude<CodingRunStatus, "running">;
+  status: Exclude<CodingRunStatus, "running"> | "waiting";
   error?: string;
+  clarification?: boolean;
 }
 
 function emit(input: CodingAgentLoopInput, event: Omit<CodingRunEvent, "at">): void {
@@ -148,6 +163,16 @@ function aborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true;
 }
 
+export function mergeContinuedText(previous: string, next: string): string {
+  if (!previous) return next;
+  if (!next) return previous;
+  const maxOverlap = Math.min(previous.length, next.length, 2_000);
+  for (let size = maxOverlap; size >= 1; size--) {
+    if (previous.slice(-size) === next.slice(0, size)) return previous + next.slice(size);
+  }
+  return previous + next;
+}
+
 export async function runCodingAgentLoop(
   input: CodingAgentLoopInput,
 ): Promise<CodingAgentLoopResult> {
@@ -155,16 +180,85 @@ export async function runCodingAgentLoop(
   let rounds = 0;
   emit(input, { type: "started" });
 
-  try {
-    let result = await input.provider.chat(
+  const askModel = async () => {
+    await input.onModelWait?.();
+    const startedAt = Date.now();
+    let pending = "";
+    let lastSent = 0;
+    const flush = async () => {
+      if (!pending || !input.onModelText || aborted(input.signal)) return;
+      const text = pending;
+      pending = "";
+      lastSent = Date.now();
+      await input.onModelText(text);
+    };
+    const result = await input.provider.chat(
       input.messages,
       input.tools,
       input.apiKey,
       input.model,
       input.baseUrl,
+      {
+        reasoningEffort: input.reasoningEffort,
+        signal: input.signal,
+        onText: input.onModelText ? async (delta) => {
+          pending += delta;
+          if (Date.now() - lastSent >= 100 || pending.length >= 2048) await flush();
+        } : undefined,
+      },
     );
+    await flush();
+    await input.onModelResult?.(result, Date.now() - startedAt);
+    return result;
+  };
 
-    while (result.toolCalls.length && rounds < input.maxRounds) {
+  try {
+    let partialContent = "";
+    let lastToolSignature = "";
+    let repeatedToolBatches = 0;
+    let stallRecoveries = 0;
+    const recoverTruncatedOutput = async (initial: Awaited<ReturnType<typeof askModel>>) => {
+      let current = initial;
+      while (current.finishReason === "length") {
+        if (current.toolCalls.length) throw new Error("Panggilan tool terpotong dan tidak aman dijalankan.");
+        if (!current.content.trim()) throw new Error("Provider menghentikan output tanpa bagian jawaban yang valid.");
+        partialContent = mergeContinuedText(partialContent, current.content);
+        input.messages.push({ role: "assistant", content: current.content });
+        input.messages.push({
+          role: "system",
+          content: "Lanjutkan tepat dari bagian terakhir jawaban. Jangan ulangi teks yang sudah diberikan.",
+        });
+        current = await askModel();
+      }
+      if (current.finishReason === "content_filter") {
+        throw new Error("Provider menolak jawaban karena kebijakan konten.");
+      }
+      return current;
+    };
+    let result = await recoverTruncatedOutput(await askModel());
+
+    while (
+      result.toolCalls.length &&
+      (input.continueAfterRoundLimit || rounds < input.maxRounds)
+    ) {
+      const toolSignature = JSON.stringify(
+        result.toolCalls.map((toolCall) => ({ name: toolCall.name, arguments: toolCall.arguments })),
+      );
+      repeatedToolBatches = toolSignature === lastToolSignature ? repeatedToolBatches + 1 : 1;
+      lastToolSignature = toolSignature;
+      if (repeatedToolBatches >= (input.stallRepeatLimit ?? 3)) {
+        stallRecoveries++;
+        if (stallRecoveries > (input.stallRecoveryLimit ?? 3)) {
+          throw new Error("Agent dihentikan karena mengulang tool tanpa progres.");
+        }
+        repeatedToolBatches = 0;
+        input.messages.push({
+          role: "system",
+          content: "Tool dan argumen yang sama berulang tanpa progres. Jangan ulangi operasi itu. Gunakan pendekatan lain dan periksa hasil yang sudah tersedia.",
+        });
+        result = await recoverTruncatedOutput(await askModel());
+        continue;
+      }
       if (aborted(input.signal)) {
         emit(input, { type: "cancelled" });
         return {
@@ -183,7 +277,8 @@ export async function runCodingAgentLoop(
         toolCalls: result.toolCalls,
       });
 
-      for (const call of result.toolCalls) {
+      const clarificationCall = result.toolCalls.find((call) => call.name === input.clarificationToolName);
+      for (const call of clarificationCall ? [clarificationCall] : result.toolCalls) {
         if (aborted(input.signal)) {
           emit(input, { type: "cancelled" });
           return {
@@ -200,7 +295,7 @@ export async function runCodingAgentLoop(
           type: "tool_started",
           toolName: call.name,
           toolCallId: call.id,
-          detail: describeToolCall(call.name, call.arguments),
+          detail: clip(describeToolCall(call.name, call.arguments), 500),
         });
         let output: string;
         let failed = false;
@@ -217,18 +312,27 @@ export async function runCodingAgentLoop(
           });
         }
 
+        const clarification = (() => {
+          try {
+            const error = JSON.parse(output).error;
+            return error?.code === "clarification_required" && typeof error.message === "string" ? error.message : undefined;
+          } catch {
+            return undefined;
+          }
+        })();
         const status = (() => {
+          if (clarification) return "done";
           if (failed) return "failed";
           try {
-            return JSON.parse(output).error?.code === "approval_required"
-              ? "approval_required"
-              : "done";
+            const result = JSON.parse(output);
+            if (result.error?.code === "approval_required") return "approval_required";
+            return result.ok === false ? "failed" : "done";
           } catch {
             return "done";
           }
         })();
         toolEvents[toolEvents.length - 1] = { name: call.name, status };
-        const summary = summarizeToolOutput(output);
+        const summary = clarification ? {} : summarizeToolOutput(output);
         emit(input, {
           type: "tool_finished",
           toolName: call.name,
@@ -239,8 +343,20 @@ export async function runCodingAgentLoop(
           ...(summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {}),
           ...(summary.error ? { error: summary.error } : {}),
         });
-        input.messages.push({ role: "tool", content: output, toolCallId: call.id, name: call.name });
+        input.messages.push({
+          role: "tool",
+          content: output,
+          toolCallId: call.id,
+          name: call.name,
+        });
+        if (clarification) {
+          await input.onRoundComplete?.(input.messages, rounds);
+          emit(input, { type: "waiting_input" });
+          return { content: clarification, messages: input.messages, toolEvents, rounds, status: "waiting_input", clarification: true };
+        }
       }
+
+      await input.onRoundComplete?.(input.messages, rounds);
 
       if (aborted(input.signal)) {
         emit(input, { type: "cancelled" });
@@ -253,23 +369,42 @@ export async function runCodingAgentLoop(
         };
       }
 
-      result = await input.provider.chat(
-        input.messages,
-        input.tools,
-        input.apiKey,
-        input.model,
-        input.baseUrl,
-      );
+      if (
+        input.pauseForApproval &&
+        toolEvents.some((event) => event.status === "approval_required")
+      ) {
+        return {
+          content: "Periksa operasi di atas untuk melanjutkan.",
+          messages: input.messages,
+          toolEvents,
+          rounds,
+          status: "waiting",
+        };
+      }
+      result = await recoverTruncatedOutput(await askModel());
     }
 
-    const content =
-      aborted(input.signal)
-        ? "Dihentikan."
-        : result.content || "Belum ada jawaban dari model. Coba kirim lagi.";
+    if (
+      !aborted(input.signal) &&
+      (result.toolCalls.length > 0 || (!result.content.trim() && !partialContent.trim()))
+    ) {
+      throw new Error(
+        result.toolCalls.length > 0
+          ? "Agent belum menyelesaikan tool call yang tertunda."
+          : "Provider mengembalikan jawaban kosong.",
+      );
+    }
+    const content = aborted(input.signal)
+      ? "Dihentikan."
+      : mergeContinuedText(partialContent, result.content);
     const status = aborted(input.signal) ? "cancelled" : "completed";
     emit(input, { type: status });
     return { content, messages: input.messages, toolEvents, rounds, status };
   } catch (error) {
+    if (aborted(input.signal)) {
+      emit(input, { type: "cancelled" });
+      return { content: "Dihentikan.", messages: input.messages, toolEvents, rounds, status: "cancelled" };
+    }
     const message = error instanceof Error ? error.message : String(error);
     emit(input, { type: "failed", error: message });
     return {

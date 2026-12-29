@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { LLMMessage, LLMProvider, LLMResult, ToolCall } from "../llm";
-import { describeToolCall, redactRunText, runCodingAgentLoop, summarizeToolOutput } from "./agent-run";
+import { describeToolCall, mergeContinuedText, redactRunText, runCodingAgentLoop, summarizeToolOutput } from "./agent-run";
 
 const call: ToolCall = { id: "call-1", name: "file_read", arguments: { path: "README.md" } };
 
@@ -61,7 +61,7 @@ describe("coding agent loop", () => {
     expect(result.rounds).toBe(1);
   });
 
-  test("bounds tool rounds", async () => {
+  test("fails instead of completing with pending tools", async () => {
     const result = await runCodingAgentLoop({
       messages: [{ role: "user", content: "Keep going." }],
       tools: [],
@@ -75,9 +75,96 @@ describe("coding agent loop", () => {
       runTool: async () => "ok",
     });
 
-    expect(result.status).toBe("completed");
+    expect(result.status).toBe("failed");
     expect(result.rounds).toBe(1);
-    expect(result.content).toBe("Belum ada jawaban dari model. Coba kirim lagi.");
+    expect(result.error).toContain("tool call yang tertunda");
+  });
+
+  test("continues past the progress interval and executes the next tool", async () => {
+    const results: LLMResult[] = Array.from({ length: 26 }, (_, index) => ({
+      content: "",
+      toolCalls: [{ ...call, id: `call-${index + 1}`, arguments: { path: `file-${index + 1}.txt` } }],
+    }));
+    results.push({ content: "Selesai.", toolCalls: [] });
+    let executions = 0;
+    const result = await runCodingAgentLoop({
+      messages: [{ role: "user", content: "Finish all steps." }],
+      tools: [],
+      provider: provider(results),
+      apiKey: "test",
+      model: "test-model",
+      maxRounds: 25,
+      continueAfterRoundLimit: true,
+      runTool: async () => {
+        executions++;
+        return "ok";
+      },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.rounds).toBe(26);
+    expect(executions).toBe(26);
+    expect(result.content).toBe("Selesai.");
+  });
+
+  test("continues for 100 and 500 tool rounds without another user message", async () => {
+    for (const total of [100, 500]) {
+      const results: LLMResult[] = Array.from({ length: total }, (_, index) => ({
+        content: "",
+        toolCalls: [{ ...call, id: `long-${total}-${index}`, arguments: { path: `file-${index}.txt` } }],
+      }));
+      results.push({ content: `Selesai ${total}.`, toolCalls: [] });
+      let executions = 0;
+      const result = await runCodingAgentLoop({
+        messages: [{ role: "user", content: "Finish the long task." }],
+        tools: [],
+        provider: provider(results),
+        apiKey: "test",
+        model: "test-model",
+        maxRounds: 25,
+        continueAfterRoundLimit: true,
+        runTool: async () => {
+          executions++;
+          return "ok";
+        },
+      });
+      expect(result.status).toBe("completed");
+      expect(result.rounds).toBe(total);
+      expect(executions).toBe(total);
+    }
+  });
+
+  test("rejects an empty provider response instead of completing", async () => {
+    const result = await runCodingAgentLoop({
+      messages: [{ role: "user", content: "Do the work." }],
+      tools: [],
+      provider: provider([{ content: "", toolCalls: [] }]),
+      apiKey: "test",
+      model: "test-model",
+      maxRounds: 25,
+      runTool: async () => "ok",
+    });
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("jawaban kosong");
+  });
+
+  test("continues truncated text without duplicating overlap", async () => {
+    const result = await runCodingAgentLoop({
+      messages: [{ role: "user", content: "Write it." }],
+      tools: [],
+      provider: provider([
+        { content: "Bagian pertama dan sambung", toolCalls: [], finishReason: "length" },
+        { content: "sambung selesai.", toolCalls: [], finishReason: "stop" },
+      ]),
+      apiKey: "test",
+      model: "test-model",
+      maxRounds: 25,
+      runTool: async () => "ok",
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.content).toBe("Bagian pertama dan sambung selesai.");
+    expect(mergeContinuedText("abcXYZ", "XYZdef")).toBe("abcXYZdef");
   });
 });
 

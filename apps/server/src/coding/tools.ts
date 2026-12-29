@@ -15,6 +15,7 @@ import type { CodingWorkspace, CredentialsProvider, ErrorCode, ToolExecutionResu
 import { errorFrom, redactSecrets, toolError } from "./workspace";
 
 export interface CodingContext {
+  live?: import("./types").RunOptions;
   orgId: string;
   agentId: string;
   userId: string;
@@ -208,21 +209,34 @@ export function describeApproval(name: string, args: unknown): string {
     return `git push origin HEAD:${typeof branch === "string" && branch ? branch : "(branch aktif)"}`;
   }
   if (name === "command_run") {
-    const command = typeof record.command === "string" && record.command.trim() ? record.command.trim() : "perintah";
-    const cwd = typeof record.cwd === "string" && record.cwd.trim() && record.cwd !== "." ? ` (di ${record.cwd.trim()})` : "";
+    const command =
+      typeof record.command === "string" && record.command.trim()
+        ? record.command.trim()
+        : "perintah";
+    const cwd =
+      typeof record.cwd === "string" && record.cwd.trim() && record.cwd !== "."
+        ? ` (di ${record.cwd.trim()})`
+        : "";
     return `${command}${cwd}`;
   }
   if (name === "apply_patch") {
     const ops = Array.isArray(record.ops) ? record.ops : [];
     const paths = ops
-      .map((op) => (op && typeof op === "object" ? String((op as Record<string, unknown>).path ?? "") : ""))
+      .map((op) =>
+        op && typeof op === "object" ? String((op as Record<string, unknown>).path ?? "") : "",
+      )
       .filter(Boolean);
     if (!paths.length) return "Ubah file di workspace";
     const shown = paths.slice(0, 3).join(", ");
-    return paths.length > 3 ? `Ubah file: ${shown}, +${paths.length - 3} file` : `Ubah file: ${shown}`;
+    return paths.length > 3
+      ? `Ubah file: ${shown}, +${paths.length - 3} file`
+      : `Ubah file: ${shown}`;
   }
   if (name === "git_commit") {
-    const message = typeof record.message === "string" && record.message.trim() ? record.message.trim().slice(0, 120) : "";
+    const message =
+      typeof record.message === "string" && record.message.trim()
+        ? record.message.trim().slice(0, 120)
+        : "";
     return message ? `git commit: ${message}` : "git commit";
   }
   return name;
@@ -255,6 +269,21 @@ export class CodingToolRuntime {
   activeCount(orgId?: string): number {
     return [...this.entries.values()].filter((e) => orgId === undefined || e.orgId === orgId)
       .length;
+  }
+
+  hasWorkspace(ctx: CodingContext): boolean {
+    return this.entries.has(this.key(ctx));
+  }
+
+  async readWorkspace(name: string, args: unknown, ctx: CodingContext, signal?: AbortSignal): Promise<string> {
+    if (!new Set(["file_list", "file_read", "file_search", "git_status", "git_diff"]).has(name)) {
+      return JSON.stringify(toolError("invalid_input", "Tool ini tidak tersedia di mode Plan."));
+    }
+    try {
+      return JSON.stringify(await this.dispatch(name, args, ctx, signal));
+    } catch (error) {
+      return JSON.stringify(errorFrom(error));
+    }
   }
 
   async sweepExpired(now = Date.now()): Promise<number> {
@@ -341,7 +370,7 @@ export class CodingToolRuntime {
         entry = undefined;
       }
     }
-    if (!entry)
+    if (!entry || (workspaceId && workspaceId !== entry.ws.id))
       return JSON.stringify(
         toolError(
           "no_workspace",
@@ -429,7 +458,7 @@ export class CodingToolRuntime {
     const signal = extSignal
       ? AbortSignal.any([entry.controller.signal, extSignal])
       : entry.controller.signal;
-    const opts = { signal };
+    const opts = { ...ctx.live, signal };
 
     switch (name) {
       case "file_list": {
@@ -447,6 +476,8 @@ export class CodingToolRuntime {
       case "apply_patch": {
         const p = this.parse(applyPatchSchema, args);
         if (!p.ok) return p.res;
+        if (!approved && entry.ws.propose && ctx.live?.patchResult)
+          ctx.live.patchResult(await entry.ws.propose(p.value, opts));
         if (!approved)
           return {
             ...toolError(
@@ -560,6 +591,8 @@ export class CodingToolRuntime {
 }
 
 function redactInput(args: unknown): unknown {
+  if (args && typeof args === "object" && "ops" in args && Array.isArray(args.ops))
+    return { ops: args.ops.map((op) => ({ path: op?.path, type: op?.type })) };
   try {
     const s = redactSecrets(JSON.stringify(args ?? {}));
     return s.length > 2000 ? `${s.slice(0, 2000)}â€¦` : JSON.parse(s);

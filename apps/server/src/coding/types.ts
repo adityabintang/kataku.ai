@@ -29,6 +29,10 @@ export interface ToolExecutionResult {
 }
 
 export interface RunOptions {
+  log?: import("./session").LogSink;
+  baseVersion?: string;
+  patchResult?: (result: ReturnType<typeof import("./changes").describeChanges>, stale?:boolean) => void;
+  appliedFiles?: (files: import("./changes").Contents[]) => void;
   signal?: AbortSignal;
 }
 
@@ -93,6 +97,10 @@ export interface CodingWorkspace {
   list(input: ListFilesInput, opts?: RunOptions): Promise<ToolExecutionResult>;
   readFile(input: ReadFileInput, opts?: RunOptions): Promise<ToolExecutionResult>;
   search(input: SearchFilesInput, opts?: RunOptions): Promise<ToolExecutionResult>;
+  propose?(
+    input: ApplyPatchInput,
+    opts?: RunOptions,
+  ): Promise<ReturnType<typeof import("./changes").describeChanges>>;
   applyPatch(input: ApplyPatchInput, opts?: RunOptions): Promise<ToolExecutionResult>;
   exec(input: ExecInput, opts?: RunOptions): Promise<ToolExecutionResult>;
   status(opts?: RunOptions): Promise<ToolExecutionResult>;
@@ -100,10 +108,7 @@ export interface CodingWorkspace {
   /** Stages everything and commits locally. Never touches the network. */
   commit?(input: { message: string }, opts?: RunOptions): Promise<ToolExecutionResult>;
   /** Pushes HEAD to origin. `token` is used for this call only and never stored in the workspace. */
-  push?(
-    input: { branch?: string; token: string },
-    opts?: RunOptions,
-  ): Promise<ToolExecutionResult>;
+  push?(input: { branch?: string; token: string }, opts?: RunOptions): Promise<ToolExecutionResult>;
   start?(): Promise<void>;
   stop(): Promise<void>;
   destroy(): Promise<void>;

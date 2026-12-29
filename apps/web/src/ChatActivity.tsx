@@ -15,12 +15,22 @@ export type ActivityStep = {
 
 export type CodingRun = {
   id: string;
+  conversationId?: string;
+  agentId?: string;
   status: string;
   rounds?: number;
   error?: string | null;
   createdAt?: string;
   completedAt?: string | null;
   assistantMessageId?: string | null;
+  retryAt?: string | null;
+  lastProgressAt?: string | null;
+  completionReason?: string | null;
+  failureCode?: string | null;
+  checkpointVersion?: number;
+  compactionCount?: number;
+  recoveryCount?: number;
+  canResume?: boolean;
   events?: Array<{
     type: string;
     toolName?: string;
@@ -37,6 +47,7 @@ export type CodingRun = {
 
 const TOOL_LABELS: Record<string, string> = {
   apply_patch: "Mengubah file",
+  ask_clarification: "Meminta klarifikasi",
   command_run: "Menjalankan perintah",
   file_list: "Membaca daftar file",
   file_read: "Membaca file",
@@ -45,6 +56,10 @@ const TOOL_LABELS: Record<string, string> = {
   git_diff: "Memeriksa perubahan",
   git_push: "Mengirim perubahan",
   git_status: "Memeriksa status Git",
+  read_document: "Membaca dokumen",
+  save_document: "Menyimpan dokumen",
+  save_output_file: "Menyimpan file",
+  start_project: "Menyiapkan proyek",
   workspace_create: "Menyiapkan workspace",
   workspace_destroy: "Menghapus workspace",
   workspace_open: "Membuka workspace",
@@ -56,6 +71,14 @@ function labelFor(name?: string): string {
 }
 
 function statusLabel(status?: string): string {
+  if (status === "queued") return "dalam antrean";
+  if (status === "retrying") return "mencoba kembali";
+  if (status === "waiting_input") return "menunggu jawaban";
+  if (status === "paused") return "dijeda";
+  if (status === "cancelled") return "dihentikan";
+  if (status === "waiting") return "menunggu";
+  if (status === "rejected") return "ditolak";
+  if (status === "expired") return "kedaluwarsa";
   if (status === "approval_required") return "menunggu persetujuan";
   if (status === "running") return "sedang berjalan";
   if (status === "failed") return "gagal";
@@ -64,8 +87,11 @@ function statusLabel(status?: string): string {
 }
 
 function StatusIcon({ status }: { status?: string }) {
-  if (status === "running") {
+  if (["running", "retrying"].includes(status ?? "")) {
     return <LoaderCircle className="chat-activity-icon is-running" size={14} aria-hidden="true" />;
+  }
+  if (["queued", "waiting", "waiting_input", "approval_required", "paused"].includes(status ?? "")) {
+    return <Clock className="chat-activity-icon is-waiting" size={14} aria-hidden="true" />;
   }
   if (status === "failed") {
     return <AlertCircle className="chat-activity-icon is-error" size={14} aria-hidden="true" />;
@@ -119,7 +145,10 @@ function formatDuration(ms?: number): string | null {
 
 function StepRow({ step }: { step: ActivityStep }) {
   const [open, setOpen] = useState(false);
-  const detail = step.output ?? step.error;
+  const detail =
+    step.toolName === "apply_patch" || step.status === "approval_required"
+      ? undefined
+      : (step.output ?? step.error);
   const duration = formatDuration(step.durationMs);
   const meta = [
     typeof step.exitCode === "number" ? `kode keluar ${step.exitCode}` : null,
@@ -151,8 +180,18 @@ function StepRow({ step }: { step: ActivityStep }) {
   );
 }
 
-export default function ChatActivity({ run }: { run: CodingRun }) {
-  const active = run.status === "running";
+export default function ChatActivity({
+  run,
+  onStop,
+  onResume,
+  actionBusy = false,
+}: {
+  run: CodingRun;
+  onStop?: () => void;
+  onResume?: () => void;
+  actionBusy?: boolean;
+}) {
+  const active = ["queued", "running", "retrying"].includes(run.status);
   const steps = stepsFromRun(run);
   const [expanded, setExpanded] = useState(active);
 
@@ -162,18 +201,26 @@ export default function ChatActivity({ run }: { run: CodingRun }) {
 
   const runningStep = steps.find((step) => step.status === "running");
   const failed = steps.filter((step) => step.status === "failed").length;
-  const waiting = steps.some((step) => step.status === "approval_required");
-  const summary = active
-    ? runningStep
-      ? `${labelFor(runningStep.toolName)}${runningStep.detail ? `: ${runningStep.detail}` : ""}`
-      : "Agent sedang bekerja"
-    : run.status === "failed"
-      ? `Pekerjaan berhenti${failed ? ` · ${failed} langkah gagal` : ""}`
-      : run.status === "cancelled"
-        ? "Pekerjaan dihentikan"
-        : waiting
-          ? `${steps.length} langkah · menunggu persetujuan`
-          : `${steps.length} langkah selesai`;
+  const waitingApproval = run.status === "waiting" || steps.some((step) => step.status === "approval_required");
+  const summary = run.status === "queued"
+    ? "Menunggu worker"
+    : run.status === "retrying"
+      ? "Koneksi model terganggu. Menunggu percobaan berikutnya"
+      : run.status === "running"
+        ? runningStep
+          ? `${labelFor(runningStep.toolName)}${runningStep.detail ? `: ${runningStep.detail}` : ""}`
+          : "Agent sedang bekerja"
+        : run.status === "waiting_input"
+          ? "Agent membutuhkan jawaban"
+          : run.status === "paused"
+            ? "Pekerjaan dijeda karena tidak ada progres"
+            : run.status === "failed"
+              ? `Pekerjaan berhenti${failed ? ` · ${failed} langkah gagal` : ""}`
+              : run.status === "cancelled"
+                ? "Pekerjaan dihentikan"
+                : waitingApproval
+                  ? `${steps.length} langkah · menunggu persetujuan`
+                  : `${steps.length} langkah selesai`;
 
   return (
     <section className="chat-activity" aria-label="Aktivitas coding agent">
@@ -191,7 +238,7 @@ export default function ChatActivity({ run }: { run: CodingRun }) {
         <Terminal size={14} aria-hidden="true" />
         <span className="chat-activity-summary">{summary}</span>
         <span className="chat-activity-live">
-          {active ? "berjalan" : statusLabel(run.status === "completed" ? "done" : run.status)}
+          {statusLabel(run.status === "completed" ? "done" : run.status)}
         </span>
       </button>
       {expanded && (
@@ -204,13 +251,27 @@ export default function ChatActivity({ run }: { run: CodingRun }) {
             </ol>
           ) : (
             <p className="chat-activity-empty">
-              {active ? "Menyiapkan langkah pertama..." : "Tidak ada langkah tercatat."}
+              {active ? "Progres akan muncul setelah worker memulai langkah pertama." : "Tidak ada langkah tercatat."}
             </p>
           )}
           {run.error && (
             <p className="chat-activity-run-error" role="alert">
               {run.error}
             </p>
+          )}
+          {(onStop || (run.canResume && onResume)) && (
+            <div className="chat-activity-actions">
+              {onStop && active && (
+                <button type="button" className="danger" disabled={actionBusy} onClick={onStop}>
+                  Hentikan pekerjaan
+                </button>
+              )}
+              {run.canResume && onResume && (
+                <button type="button" disabled={actionBusy} onClick={onResume}>
+                  Lanjutkan pekerjaan
+                </button>
+              )}
+            </div>
           )}
         </>
       )}
