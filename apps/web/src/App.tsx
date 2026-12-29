@@ -455,6 +455,7 @@ function Dashboard({
   const [githubOpen, setGithubOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const threadRequestRef = useRef(0);
   const [draftMode, setDraftMode] = useState<ChatMode>("plan");
   const [conversationModes, setConversationModes] = useState<Record<string, ChatMode>>({});
   const [reasoning, setReasoning] = useState<ReasoningEffort>("auto");
@@ -668,6 +669,7 @@ function Dashboard({
 
   const loadAgentData = useCallback(async (preferredConversation?: string) => {
     if (!agent) return;
+    const threadRequest = ++threadRequestRef.current;
     setLoadingData(true);
     try {
     const [c, ch, m, s, t, ar] = await Promise.all([
@@ -686,21 +688,15 @@ function Dashboard({
     setActiveRuns(ar.runs ?? []);
     const active = c.conversations.find((x: Any) => x.id === preferredConversation) ??
       c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
-    setActiveConvId(active?.id ?? null);
-    if (active) {
-      applyView(await api(`/api/conversations/${active.id}/messages`));
-      const sa = await api(`/api/conversations/${active.id}/shell-approvals`).catch(() => ({
-        approvals: [],
-      }));
-      setShellApprovals(sa.approvals ?? []);
-      const runs = await api(`/api/conversations/${active.id}/coding-runs`).catch(() => ({
-        runs: [],
-      }));
-      setCodingRuns(runs.runs ?? []);
-    } else {
-      applyView({});
-      setShellApprovals([]);
-      setCodingRuns([]);
+    if (threadRequest === threadRequestRef.current) {
+      setActiveConvId(active?.id ?? null);
+      if (active) {
+        await refreshThread(active.id, threadRequest);
+      } else {
+        applyView({});
+        setShellApprovals([]);
+        setCodingRuns([]);
+      }
     }
     if (ch.channels[0]) {
       const cu = await api(`/api/channels/${ch.channels[0].id}/users`).catch(() => ({
@@ -796,6 +792,7 @@ function Dashboard({
       if (!conversationId && !retry && content.trim() !== "/new") {
         const row = await api<{ id: string }>(`/api/agents/${agent.id}/chat-conversation`, { method: "POST", headers, body: JSON.stringify({ content }) });
         conversationId = row.id;
+        threadRequestRef.current += 1;
         setActiveConvId(conversationId);
         applyView({});
         setShellApprovals([]);
@@ -859,12 +856,13 @@ function Dashboard({
     }
   }
 
-  async function refreshThread(conversationId: string) {
+  async function refreshThread(conversationId: string, request = ++threadRequestRef.current) {
     const [view, approvals, runs] = await Promise.all([
       api(`/api/conversations/${conversationId}/messages`),
       api(`/api/conversations/${conversationId}/shell-approvals`).catch(() => ({ approvals: [] })),
       api(`/api/conversations/${conversationId}/coding-runs`).catch(() => ({ runs: [] })),
     ]);
+    if (request !== threadRequestRef.current) return;
     applyView(view);
     setShellApprovals(approvals.approvals ?? []);
     setCodingRuns(runs.runs ?? []);
@@ -873,10 +871,11 @@ function Dashboard({
   /** Switches version or restores a checkpoint. Both only change which messages are active. */
   async function changeThread(action: "branch" | "restore", messageId: string) {
     if (!activeConvId) return;
+    const threadRequest = threadRequestRef.current;
     setErr("");
     try {
       await api(`/api/conversations/${activeConvId}/${action}`, { method: "POST", body: JSON.stringify({ messageId }) });
-      await refreshThread(activeConvId);
+      await refreshThread(activeConvId, threadRequest);
       if (action === "restore") setShellNotice("Percakapan dipulihkan. File dan aksi yang sudah dijalankan tidak berubah.");
     } catch (e: any) {
       setErr(e.message);
@@ -884,14 +883,15 @@ function Dashboard({
   }
 
   async function openConversation(conversation: Any) {
+    const threadRequest = ++threadRequestRef.current;
     setReferences([]);
     setAttachments([]);
     setPickedSkill(null);
     setArtifactDialog(null);
     setInput("");
     setProjectPanelOpen(false);
-    await refreshThread(conversation.id);
     setActiveConvId(conversation.id);
+    await refreshThread(conversation.id, threadRequest);
     setMobileTab("chat");
   }
 
@@ -931,6 +931,7 @@ function Dashboard({
         const next = remaining[0];
         if (next) await openConversation(next);
         else {
+          threadRequestRef.current += 1;
           setActiveConvId(null);
           applyView({});
           setShellApprovals([]);

@@ -122,8 +122,6 @@ export async function smokeClarificationBrowser(
         "document.querySelector('.kataku-clarification')?.innerText.includes('Platform apa yang digunakan?')",
         "clarification card",
       );
-      // Opening a conversation loads messages and runs separately; let both settle before typing.
-      await Bun.sleep(1500);
     };
     debug = () => evaluate("({page: location.href, text: document.body.innerText.slice(-1300)})");
 
@@ -134,8 +132,6 @@ export async function smokeClarificationBrowser(
     await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await call("Page.navigate", { url });
     await expect("document.querySelector('.new-chat:not(:disabled)') && !document.querySelector('.loading-data')", "dashboard");
-    // The first dashboard load also replaces run data; let it finish before choosing a conversation.
-    await Bun.sleep(3000);
 
     await startClarification("Klarifikasi UI");
     assert.equal(await evaluate("document.querySelectorAll('.kataku-clarification-option input').length"), 3);
