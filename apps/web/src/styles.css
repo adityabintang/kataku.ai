@@ -2150,6 +2150,11 @@ button.auth-submit {
   max-width: none;
 }
 
+.layout[data-project-open="true"] .chat {
+  container-name: chat-panel;
+  container-type: inline-size;
+}
+
 .coding-project-panel {
   min-width: 0;
   min-height: 0;
@@ -2926,6 +2931,36 @@ button.item:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container chat-panel (max-width: 380px) {
+  .chat header {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 8px 10px;
+  }
+
+  .chat-top-hint {
+    flex: 1 1 100%;
+    line-height: 1.35;
+  }
+
+  .chat-top-hint strong {
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-top-hint strong + span::before {
+    content: none;
+  }
+
+  .chat-actions {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 2px;
+  }
 }
 
 .chat-sub {
