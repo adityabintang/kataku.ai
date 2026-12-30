@@ -23,8 +23,11 @@ export function classifyProviderFailure(error: unknown): ClassifiedFailure {
   if (/quota|credit|billing|insufficient_quota/i.test(message)) {
     return { code: "quota_exhausted", retryable: false };
   }
-  if (/invalid.*(?:api.?key|credential)|unauthorized|\b401\b/i.test(message)) {
+  if (/invalid.*(?:api.?key|credential)|unauthorized|forbidden|\b40[13]\b/i.test(message)) {
     return { code: "invalid_credentials", retryable: false };
+  }
+  if (/ECONNREFUSED|connection refused|unable to connect|fetch failed|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(message)) {
+    return { code: "provider_unavailable", retryable: true };
   }
   if (/content[_ -]?filter|policy|refus/i.test(message)) {
     return { code: "content_refused", retryable: false };
@@ -54,11 +57,13 @@ const FAST_DELAYS = [2_000, 5_000, 10_000, 30_000, 60_000];
 
 export function retryDelayMs(
   attempt: number,
-  options: { retryAfterMs?: number; maxMs?: number; random?: () => number } = {},
+  options: { retryAfterMs?: number; maxMs?: number; baseMs?: number; random?: () => number } = {},
 ): number {
-  if (options.retryAfterMs !== undefined) return options.retryAfterMs;
-  const max = options.maxMs ?? 900_000;
-  const base = FAST_DELAYS[Math.min(Math.max(0, attempt), FAST_DELAYS.length - 1)] ?? 60_000;
+  const max = Math.max(1, options.maxMs ?? 900_000);
+  if (options.retryAfterMs !== undefined) return Math.min(max, Math.max(1, options.retryAfterMs));
+  const scale = Math.max(1, options.baseMs ?? 2_000) / 2_000;
+  const base =
+    (FAST_DELAYS[Math.min(Math.max(0, attempt), FAST_DELAYS.length - 1)] ?? 60_000) * scale;
   const scheduled = attempt < FAST_DELAYS.length ? base : Math.min(max, base * 2 ** (attempt - 4));
   const random = options.random ?? Math.random;
   const jitter = 0.8 + random() * 0.4;

@@ -1,4 +1,5 @@
 import { planPatch, sliceLines } from "../patch";
+import { describeChanges } from "../changes";
 import type {
   ApplyPatchInput,
   CodingWorkspace,
@@ -110,17 +111,30 @@ export class MemoryWorkspace implements CodingWorkspace {
     }
   }
 
-  async applyPatch(input: ApplyPatchInput): Promise<ToolExecutionResult> {
+  private async preparePatch(input: ApplyPatchInput) {
+    const plan = await planPatch(this.rootPath, input.ops, async (abs) => this.files.get(abs) ?? null);
+    const files = plan.map((change) => ({ path: change.rel,
+      before: this.files.get(change.abs) ?? null, after: change.content ?? null }));
+    return { plan, files, proposal: describeChanges(files) };
+  }
+
+  async propose(input: ApplyPatchInput) {
+    return (await this.preparePatch(input)).proposal;
+  }
+
+  async applyPatch(input: ApplyPatchInput, opts?: RunOptions): Promise<ToolExecutionResult> {
     try {
-      const plan = await planPatch(
-        this.rootPath,
-        input.ops,
-        async (abs) => this.files.get(abs) ?? null,
-      );
+      const { plan, files, proposal } = await this.preparePatch(input);
+      if (opts?.patchResult && opts.baseVersion !== proposal.version) {
+        opts.patchResult(proposal, true);
+        return toolError("patch_conflict", "File berubah. Periksa diff terbaru dan setujui kembali.");
+      }
       for (const c of plan) {
         if (c.action === "delete") this.files.delete(c.abs);
         else this.files.set(c.abs, c.content ?? "");
       }
+      opts?.patchResult?.(proposal);
+      opts?.appliedFiles?.(files);
       return {
         ok: true,
         data: plan.map((c) => ({ path: c.rel, action: c.action, created: c.created })),

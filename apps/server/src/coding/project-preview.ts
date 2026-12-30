@@ -79,7 +79,9 @@ export async function buildProjectPreview(
   const [claim] = await sql<{ id: string }[]>`
     UPDATE ${table} SET build_status='building', build_error=NULL, build_attempt=${attempt},
       build_started_at=now(), updated_at=now()
-    WHERE id=${project.id} AND revision=${project.revision}
+    WHERE id=${project.id} AND organization_id=${project.organization_id}
+      AND user_id=${project.user_id} AND conversation_id=${project.conversation_id}
+      AND revision=${project.revision}
       AND (build_status <> 'building' OR build_started_at < now() - make_interval(secs => ${BUILD_LEASE_SECONDS}))
       AND (${refresh} OR preview_expires_at IS NULL OR preview_expires_at <= now())
     RETURNING id`;
@@ -181,7 +183,9 @@ export async function buildProjectPreview(
       UPDATE ${table} SET workspace_id=${sandbox.id}, build_status='ready', build_attempt=NULL,
         preview_url=${url}, preview_expires_at=${expiresAt},
         updated_at=now()
-      WHERE id=${project.id} AND build_attempt=${attempt}`;
+      WHERE id=${project.id} AND organization_id=${project.organization_id}
+        AND user_id=${project.user_id} AND conversation_id=${project.conversation_id}
+        AND build_attempt=${attempt}`;
     if (!saved.count) {
       await sandbox.delete(30).catch(() => undefined);
       return "building";
@@ -195,7 +199,9 @@ export async function buildProjectPreview(
     await sql`
       UPDATE ${table} SET workspace_id=NULL, build_status='failed', build_attempt=NULL,
         preview_url=NULL, preview_expires_at=NULL, build_error=${message}, updated_at=now()
-      WHERE id=${project.id} AND build_attempt=${attempt}`;
+      WHERE id=${project.id} AND organization_id=${project.organization_id}
+        AND user_id=${project.user_id} AND conversation_id=${project.conversation_id}
+        AND build_attempt=${attempt}`;
     await announce("failed");
     return "failed";
   }

@@ -88,8 +88,8 @@ export const busyMessage =
   "Agent masih bekerja atau menunggu persetujuan di percakapan ini. Selesaikan atau hentikan dulu.";
 
 /**
- * A stopped persistent run stays `running` until its worker notices, at most one heartbeat later.
- * Waiting for it lets "stop, then try again" work instead of failing as busy.
+ * Compatibility for older processes that persisted Stop without cancelling the
+ * run immediately. New Stop requests cancel and fence the owner atomically.
  */
 export async function waitForStoppingRun(conversationId: string, timeoutMs: number, db: Db = sql) {
   const deadline = Date.now() + timeoutMs;
@@ -109,7 +109,8 @@ export async function waitForStoppingRun(conversationId: string, timeoutMs: numb
 export async function conversationBusy(conversationId: string, running: boolean, db: Db = sql) {
   const [row] = await db<any[]>`
     SELECT (
-      EXISTS(SELECT 1 FROM coding_runs WHERE conversation_id=${conversationId} AND persistent
+      EXISTS(SELECT 1 FROM coding_runs WHERE conversation_id=${conversationId}
+        AND (persistent OR runtime='openai-agents' OR lease_owner IS NOT NULL)
         AND status IN ('queued','running','retrying','waiting','waiting_input'))
       OR (${running} AND EXISTS(SELECT 1 FROM coding_runs
         WHERE conversation_id=${conversationId} AND status='running'))

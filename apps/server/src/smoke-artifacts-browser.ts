@@ -49,6 +49,7 @@ export async function smokeArtifactBrowser(
   onPrd: (revisionId: string) => void,
   liveModel: boolean,
   previewEnabled: boolean,
+  expirePendingReview?: () => Promise<void>,
 ) {
   const dist = resolve(import.meta.dir, "../../web/dist");
   assert.ok(await Bun.file(join(dist, "index.html")).exists(), "Build apps/web before the browser smoke");
@@ -64,7 +65,7 @@ export async function smokeArtifactBrowser(
       return new Response(Bun.file(join(dist, "index.html")));
     },
   });
-  const browser = Bun.spawn([executable, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+  const browser = Bun.spawn([executable, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking",
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
   let session: Awaited<ReturnType<typeof connectDevTools>> | undefined;
   let debug: (() => Promise<unknown>) | undefined;
@@ -94,10 +95,11 @@ export async function smokeArtifactBrowser(
     const send = async (text: string) => {
       await evaluate("document.querySelector('textarea[aria-label=\"Pesan untuk agent\"]').focus()");
       await type(text);
-      await press("Enter", 13);
+      await waitFor(() => evaluate(`document.querySelector('.composer textarea')?.value === ${JSON.stringify(text)} && document.querySelector('.composer button[type=submit]')?.disabled === false`), "composer accepts text and enables Send");
+      await click('.composer button[type=submit]');
     };
     const select = (label: string, value: string) => evaluate(`(() => {
-      const input = [...document.querySelectorAll('.composer-choice')].find(label => label.textContent.startsWith(${JSON.stringify(label)})).querySelector('select');
+      const input = [...document.querySelectorAll('.ai-choice')].find(label => label.textContent.startsWith(${JSON.stringify(label)})).querySelector('select');
       input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await call("Network.setCookie", { name: "kataku_session", value: "primary-smoke", url });
@@ -106,41 +108,42 @@ export async function smokeArtifactBrowser(
     await call("Page.navigate", { url });
     await expect("document.querySelector('.new-chat:not(:disabled)') && !document.querySelector('.loading-data')", "dashboard");
     await click(".new-chat");
-    await expect("document.body.innerText.includes('Percakapan baru dimulai') && document.querySelector('.composer-choice select').value === 'plan'", "new Plan conversation");
+    await expect("document.body.innerText.includes('Percakapan baru dimulai') && document.querySelector('.ai-choice select').value === 'plan'", "new Plan conversation");
     await send("PRD create");
-    await expect("[...document.querySelectorAll('.artifact-cards button')].some(button => button.innerText.includes('prd.md') && button.innerText.includes('Versi 1'))", "PRD first revision card");
+    await expect("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('prd.md') && card.innerText.includes('Versi 1'))", "PRD first revision card");
     const revisionId = await evaluate(`(async () => {
       const response = await fetch('/api/artifacts?query=prd.md', { headers: { 'X-Organization-Id': ${JSON.stringify(orgId)} } });
       return (await response.json()).artifacts.find(item => item.name === 'prd.md' && item.version === 1).revisionId;
     })()`);
     onPrd(revisionId);
-    await click(".artifact-cards button");
+    await click(".ai-artifact-open");
     await expect("document.querySelector('dialog[open] pre')?.innerText === '# First PRD'", "open and read immutable PRD version");
     await call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: profile });
     await click(".artifact-dialog-actions button:first-of-type");
     await waitFor(async () => (await Bun.file(join(profile, "prd.md")).text()) === "# First PRD", "download the pinned PRD version");
     await click(".artifact-dialog-actions button:last-of-type");
-    await expect("document.querySelector('.attach-list')?.innerText.includes('Versi 1')", "attach first revision");
+    await expect("document.querySelector('.composer .ai-attachments')?.innerText.includes('Versi 1')", "attach first revision");
     await send("PRD revise");
-    await expect("[...document.querySelectorAll('.artifact-cards button')].some(button => button.innerText.includes('Versi 2'))", "PRD second revision card");
+    await expect("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('Versi 2'))", "PRD second revision card");
     await select("Mode chat", "agent");
     await select("Reasoning", "high");
-    await click(".artifact-cards button");
+    await click(".ai-artifact-open");
     await expect("document.querySelector('dialog[open] pre')?.innerText === '# First PRD'", "old version after revision");
     await click(".artifact-dialog-actions button:last-of-type");
     await send("Build PRD");
-    await expect("[...document.querySelectorAll('.artifact-cards button')].some(button => button.innerText.includes('index.html'))", "Agent output artifact");
-    await expect("document.querySelector('.composer-choice select').value === 'agent'", "conversation remembers Agent mode");
+    await expect("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('index.html'))", "Agent output artifact");
+    await expect("document.querySelector('.ai-choice select').value === 'agent'", "conversation remembers Agent mode");
     if (previewEnabled) {
       const previewUrl = await expect("document.querySelector('iframe[title=\"Preview proyek\"]')?.src", "Daytona preview in the project panel") as string;
       const preview = await fetch(previewUrl, { headers: { "X-Daytona-Skip-Preview-Warning": "true" } });
       assert.ok(preview.ok);
       assert.match(await preview.text(), /First PRD/);
-      await click("#coding-project-panel .coding-project-toolbar button:first-of-type");
+      await click('[aria-controls="coding-project-panel"][aria-expanded="true"]');
+      await expect("!document.querySelector('iframe[title=\"Preview proyek\"]')", "preview panel closes without leaving chat");
     }
     await send("Streaming answer");
-    await expect("document.querySelector('.msg-row[aria-busy=true] .msg')?.innerText === 'Bagian pertama.'", "Agent text appears before provider finishes");
-    await expect("!document.querySelector('.msg-row[aria-busy=true]') && [...document.querySelectorAll('.msg.assistant')].filter(message => message.innerText === 'Bagian pertama. Bagian akhir.').length === 1", "one saved final response replaces the stream");
+    await expect("!!document.querySelector('[aria-label=\"Hentikan agent\"]') && [...document.querySelectorAll('.msg.assistant')].some(message => message.innerText.trim() === 'Bagian pertama.')", "Agent text appears before provider finishes");
+    await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && [...document.querySelectorAll('.msg.assistant')].filter(message => message.innerText.trim() === 'Bagian pertama. Bagian akhir.').length === 1", "one saved final response replaces the stream");
     await call("Emulation.setDeviceMetricsOverride", { width: 360, height: 700, deviceScaleFactor: 1, mobile: true });
     await evaluate("document.querySelector('.composer textarea').focus()");
     await type("@");
@@ -158,15 +161,15 @@ export async function smokeArtifactBrowser(
     await press("ArrowDown", 40);
     await expect("document.activeElement?.matches('.artifact-results button')", "arrow keys move to search result");
     await press("Enter", 13);
-    await expect("!document.querySelector('dialog[open]') && document.querySelector('.attach-list')?.innerText.includes('sample.py')", "keyboard selection adds a chip");
-    await click('.attach-remove');
-    await expect("!document.querySelector('.attach-list')", "remove selected artifact");
-    await click('.composer-plus');
+    await expect("!document.querySelector('dialog[open]') && document.querySelector('.composer .ai-attachments')?.innerText.includes('sample.py')", "keyboard selection adds a chip");
+    await click('.composer .ai-attachments button[aria-label^="Lepas"]');
+    await expect("!document.querySelector('.composer .ai-attachments')", "remove selected artifact");
+    await click('[aria-label="Tambah lampiran"]');
     await click('.tools-menu button:first-child');
     await expect("!!document.querySelector('dialog[open]')", "open picker from attachment menu");
     await press("Escape", 27);
-    await expect("!document.querySelector('dialog[open]') && document.activeElement?.matches('.composer-plus')", "Escape restores attachment focus");
-    await click('.composer-plus');
+    await expect("!document.querySelector('dialog[open]') && document.activeElement?.matches('[aria-label=\"Tambah lampiran\"]')", "Escape restores attachment focus");
+    await click('[aria-label="Tambah lampiran"]');
     await click('.tools-menu button:first-child');
     await expect("!!document.querySelector('dialog[open] input[type=file]')", "artifact upload input");
     const uploadFile = join(profile, "browser-smoke.md");
@@ -174,17 +177,96 @@ export async function smokeArtifactBrowser(
     const doc = await call("DOM.getDocument");
     const file = await call("DOM.querySelector", { nodeId: doc.root.nodeId, selector: "dialog[open] input[type=file]" });
     await call("DOM.setFileInputFiles", { nodeId: file.nodeId, files: [uploadFile] });
-    await expect("!document.querySelector('dialog[open]') && document.querySelector('.attach-list')?.innerText.includes('browser-smoke.md')", "upload creates a versioned attachment");
-    await click('.attach-remove');
+    await expect("!document.querySelector('dialog[open]') && document.querySelector('.composer .ai-attachments')?.innerText.includes('browser-smoke.md')", "upload creates a versioned attachment");
+    await click('.composer .ai-attachments button[aria-label^="Lepas"]');
+    if (process.env.AGENT_RUNTIME === "openai-agents") {
+      await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await click(".new-chat");
+      await expect("document.body.innerText.includes('Percakapan baru dimulai') && !document.querySelector('.loading-data') && !document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false && document.querySelector('.composer textarea')?.value === ''", "independent clarification conversation ready");
+      await select("Mode chat", "agent");
+      await expect("document.querySelector('.ai-choice select')?.value === 'agent' && document.querySelector('.composer textarea')?.placeholder.startsWith('Tulis pesan')", "Agent mode ready for clarification");
+      await send("Unclear");
+      await expect("document.querySelector('.agent-question')?.innerText.includes('File mana yang ingin diubah?')", "durable clarification form");
+      // A reload must rebuild the form from the stored run, not transient state.
+      await call("Page.reload");
+      await expect("document.querySelector('.agent-question input[aria-label=\"Tulis jawaban\"]') && !document.querySelector('.agent-question fieldset').disabled", "clarification survives reload");
+      const mutationBlocked = await evaluate(`(async () => {
+        const r = await fetch('/api/artifacts', { headers: { 'X-Organization-Id': ${JSON.stringify(orgId)} } });
+        const body = await r.json();
+        if (body.artifacts.some(item => item.name === 'unexpected.py')) throw new Error('Mutation ran before clarification');
+        return true;
+      })()`);
+      assert.equal(mutationBlocked, true);
+      await evaluate("document.querySelector('.agent-question input[aria-label=\"Tulis jawaban\"]').focus()");
+      await type("Browser clarification answer");
+      await click(".agent-question button[type=submit]");
+      await expect("!document.querySelector('.agent-question') && [...document.querySelectorAll('.msg.assistant')].some(message => message.innerText === 'Browser clarification resumed.')", "clarification resumes and finalizes");
+      console.log("SDK clarification reload/resume browser scenario passed");
+      await send("Browser stop");
+      await expect("!!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.body.innerText.includes('Stop fixture pending.')", "visible cancellable SDK run");
+      await click('[aria-label="Hentikan agent"]');
+      await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false", "Stop returns composer to idle");
+      // Wait beyond the provider completion boundary and reload to check that
+      // a late response cannot overwrite the persisted stopped state.
+      await Bun.sleep(5000);
+      await call("Page.reload");
+      await expect("!!document.querySelector('.composer textarea') && !document.querySelector('.loading-data') && document.querySelector('.ai-choice select')?.disabled === false", "stopped thread reloads");
+      assert.equal(await evaluate("document.body.innerText.includes('STOP FIXTURE MUST NOT COMPLETE')"), false);
+      await send("Browser reconnect");
+      await expect("!!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.body.innerText.includes('Reconnect fixture pending.')", "stream active before reconnect");
+      await call("Page.reload");
+      await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && [...document.querySelectorAll('.msg.assistant')].filter(message => message.innerText.trim() === 'Reconnect fixture completed.').length === 1", "reconnect restores exactly one persisted final answer");
+      console.log("SDK Stop and reconnect browser scenarios passed");
+    }
+    if (process.env.ARTIFACT_SMOKE_MEMORY_REPOSITORY === "1") {
+      await click('[aria-label="Pilih agent Browser approval"]');
+      await expect("document.querySelector('.composer textarea')?.placeholder.includes('Browser approval') && document.querySelector('.ai-choice select')?.disabled === false", "approval fixture agent");
+      await expect("document.body.innerText.includes('Mau Browser approval kerjakan apa?') && [...document.querySelectorAll('.ai-choice option')].some(option => option.value === 'high')", "approval agent thread and model options loaded");
+      await select("Mode chat", "agent");
+      await select("Reasoning", "high");
+      await expect("document.querySelector('.ai-choice select')?.value === 'agent' && [...document.querySelectorAll('.ai-choice')].find(label => label.textContent.startsWith('Reasoning'))?.querySelector('select')?.value === 'high'", "approval Agent mode and reasoning ready");
+      await send("Repository first");
+      await expect("[...document.querySelectorAll('button')].some(button => button.innerText.trim() === 'Setujui dan jalankan' && !button.disabled)", "pending approval controls");
+      await expect("document.body.innerText.includes('fixture.ts') && document.body.innerText.includes('remove.txt')", "proposal file diff visible");
+      assert.equal(await evaluate("!!document.querySelector('.ai-artifact')"), false, "No source artifact before approval");
+      await evaluate("[...document.querySelectorAll('button')].find(button => button.innerText.trim() === 'Setujui dan jalankan' && !button.disabled).click()");
+      await expect("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('fixture.ts')) && document.body.innerText.includes('Repository updated')", "approved patch published and run resumed");
+      console.log("SDK repository approval buttons/diff browser scenario passed (memory workspace)");
+      await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false", "approved run has settled before rejection scenario");
+      await send("Repository reject");
+      await expect("[...document.querySelectorAll('.ai-confirmation')].some(card => card.innerText.includes('rejected.ts') && [...card.querySelectorAll('button')].some(button => button.innerText.trim() === 'Tolak' && !button.disabled))", "rejectable patch and controls visible");
+      await evaluate("[...document.querySelectorAll('.ai-confirmation')].filter(card => card.innerText.includes('rejected.ts')).flatMap(card => [...card.querySelectorAll('button')]).find(button => button.innerText.trim() === 'Tolak' && !button.disabled).click()");
+      await expect("[...document.querySelectorAll('.ai-confirmation.is-rejected')].some(card => card.innerText.includes('rejected.ts') && !card.querySelector('.ai-actions'))", "rejection removes decision controls");
+      assert.equal(await evaluate("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('rejected.ts'))"), false, "Rejected patch must not publish an artifact");
+      await call("Page.reload");
+      await expect("!!document.querySelector('.composer textarea') && !document.querySelector('.loading-data')", "application ready after rejection reload");
+      await click('[aria-label="Pilih agent Browser approval"]');
+      await expect("[...document.querySelectorAll('.ai-confirmation.is-rejected')].some(card => card.innerText.includes('rejected.ts') && !card.querySelector('.ai-actions'))", "rejection survives reload without executable controls");
+      assert.equal(await evaluate("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('rejected.ts'))"), false);
+      console.log("Repository rejection browser scenario passed (memory workspace)");
+      assert.ok(expirePendingReview, "Expiry fixture callback required");
+      await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false", "rejected run settled");
+      await select("Reasoning", "high");
+      await expect("[...document.querySelectorAll('.ai-choice')].find(label => label.textContent.startsWith('Reasoning'))?.querySelector('select')?.value === 'high'", "reasoning restored after reload");
+      await send("Repository expire");
+      await expect("[...document.querySelectorAll('.ai-confirmation.is-pending')].some(card => card.innerText.includes('expired.ts') && !!card.querySelector('.ai-actions'))", "expiry proposal is initially pending");
+      await expirePendingReview();
+      await call("Page.reload");
+      await expect("!!document.querySelector('.composer textarea') && !document.querySelector('.loading-data')", "application ready for expired review");
+      await click('[aria-label="Pilih agent Browser approval"]');
+      await expect("[...document.querySelectorAll('.ai-confirmation.is-expired')].some(card => card.innerText.includes('expired.ts') && !card.querySelector('.ai-actions'))", "expired review cannot be decided after reload");
+      assert.equal(await evaluate("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('expired.ts'))"), false, "Expired proposal must not publish an artifact");
+      console.log("Repository expired approval browser scenario passed (memory workspace)");
+    }
     if (liveModel) {
       await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
       await click('[aria-label="Pilih agent Live model smoke"]');
       await expect("document.querySelector('.composer textarea')?.placeholder.includes('Live model smoke')", "configured model is selected");
       await send("Simpan dokumen Markdown bernama live-smoke.md. Gunakan tool save_document. Isi dokumen persis # Smoke test dashboard. Setelah tersimpan, jawab bahwa dokumen siap.");
       await expect("[...document.querySelectorAll('.artifact-cards button')].some(button => button.innerText.includes('live-smoke.md'))", "document generated by the configured provider");
-      await expect("!document.querySelector('.composer-choice select').disabled", "previous live Plan request is complete");
+      await expect("!document.querySelector('.ai-choice select').disabled", "previous live Plan request is complete");
       await select("Mode chat", "agent");
-      await expect("document.querySelector('.composer-choice select').value === 'agent'", "Agent selected for live provider");
+      await expect("document.querySelector('.ai-choice select').value === 'agent'", "Agent selected for live provider");
       await send("Buat satu file teks bernama live-agent-smoke.txt dengan isi Agent smoke test. Gunakan tool save_output_file lalu jawab singkat bahwa file siap.");
       await expect("[...document.querySelectorAll('.artifact-cards button')].some(button => button.innerText.includes('live-agent-smoke.txt'))", "configured provider can call a tool while streaming in Agent mode");
       console.log("Configured provider dashboard smoke passed");

@@ -5,6 +5,7 @@
   | "already_exists"
   | "patch_conflict"
   | "command_denied"
+  | "command_failed"
   | "approval_required"
   | "timeout"
   | "cancelled"
@@ -31,7 +32,10 @@ export interface ToolExecutionResult {
 export interface RunOptions {
   log?: import("./session").LogSink;
   baseVersion?: string;
-  patchResult?: (result: ReturnType<typeof import("./changes").describeChanges>, stale?:boolean) => void;
+  patchResult?: (
+    result: ReturnType<typeof import("./changes").describeChanges>,
+    stale?: boolean,
+  ) => void;
   appliedFiles?: (files: import("./changes").Contents[]) => void;
   signal?: AbortSignal;
 }

@@ -2,6 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { classifyProviderFailure, retryDelayMs } from "./retry";
 
 describe("provider failure classification", () => {
+  test("connection refusal is retryable transport failure rather than content refusal", () => {
+    for (const message of ["fetch failed", "Connection refused", "ECONNREFUSED", "Unable to connect"]) {
+      expect(classifyProviderFailure(new TypeError(message))).toEqual({
+        code: "provider_unavailable", retryable: true,
+      });
+    }
+    expect(classifyProviderFailure("content_filter: refusal")).toEqual({
+      code: "content_refused", retryable: false,
+    });
+  });
   test("does not treat every 429 as exhausted quota", () => {
     expect(classifyProviderFailure(new Error("Provider error 429: rate limit"))).toEqual({
       code: "rate_limited",

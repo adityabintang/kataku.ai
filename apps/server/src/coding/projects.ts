@@ -7,6 +7,11 @@ import { applyPatchSchema, fileListSchema, fileReadSchema } from "./schemas";
 import { type Stack, initialFiles, stacks } from "./stacks";
 import { CODING_TOOLS } from "./tools";
 import { errorFrom, WorkspaceError } from "./workspace";
+import {
+  assertOperationOwnership,
+  recordOperationReceipt,
+} from "../agent-runtime/operation-context";
+import { recoveryPauseFrom } from "../agent-runtime/decisions";
 
 type Files = Record<string, string>;
 export type ProjectScope = { conversationId: string; userId: string; orgId: string };
@@ -38,7 +43,7 @@ export type Project = {
 };
 export const BUILD_LEASE_SECONDS = 360;
 
-async function storeSource(id: string, revision: number, files: Files) {
+export async function storeSource(id: string, revision: number, files: Files) {
   const bucket = projectBucket();
   if (!bucket) return { files: sql.json(files), key: null };
   const key = `coding-projects/${id}/${revision}-${crypto.randomUUID()}.json`;
@@ -118,20 +123,38 @@ export async function createProject(input: {
   let stored = false;
   try {
     return await sql.begin(async (tx) => {
+      await assertOperationOwnership(tx as unknown as typeof sql, input);
       const [conversation] = input.conversationId
         ? await tx<{ id: string }[]>`SELECT id FROM conversations WHERE id=${input.conversationId}
             AND organization_id=${input.orgId} AND user_id=${input.userId} AND agent_id=${input.agentId} FOR UPDATE`
-        : await tx<{ id: string }[]>`INSERT INTO conversations (organization_id, agent_id, user_id, title)
+        : await tx<
+            { id: string }[]
+          >`INSERT INTO conversations (organization_id, agent_id, user_id, title)
             VALUES (${input.orgId}, ${input.agentId}, ${input.userId}, ${input.prompt.slice(0, 60)}) RETURNING id`;
       if (!conversation) throw new WorkspaceError("not_found", "Percakapan tidak ditemukan.");
-      const existing = await findProject({ ...input, conversationId: conversation.id }, tx as unknown as typeof sql);
-      if (existing) return existing;
+      const existing = await findProject(
+        { ...input, conversationId: conversation.id },
+        tx as unknown as typeof sql,
+      );
+      if (existing) {
+        await recordOperationReceipt(tx as unknown as typeof sql, input, {
+          kind: "project-create",
+          resourceId: existing.id,
+          data: { projectId: existing.id, revision: existing.revision },
+        });
+        return existing;
+      }
       stored = true;
       const source = await storeSource(id, 0, initialFiles(input.stack));
       const [project] = await tx<Project[]>`
       INSERT INTO coding_projects (id, conversation_id, organization_id, user_id, stack, files, source_key)
       VALUES (${id}, ${conversation!.id}, ${input.orgId}, ${input.userId}, ${tx.json(input.stack)}, ${source.files}, ${source.key})
       RETURNING *`;
+      await recordOperationReceipt(tx as unknown as typeof sql, input, {
+        kind: "project-create",
+        resourceId: project!.id,
+        data: { projectId: project!.id, revision: project!.revision },
+      });
       return project!;
     });
   } catch (error) {
@@ -168,7 +191,7 @@ export function projectPath(path: string) {
   return path;
 }
 
-function validateFiles(files: Map<string, string>) {
+export function validateFiles(files: Map<string, string>) {
   let bytes = 0;
   const paths = new Map<string, string>();
   for (const [path, content] of files) {
@@ -193,7 +216,7 @@ function validateFiles(files: Map<string, string>) {
   }
 }
 
-function validateStackManifest(stack: Stack, files: Map<string, string>) {
+export function validateStackManifest(stack: Stack, files: Map<string, string>) {
   const { runtime } = stacks[stack.profile];
   if (!runtime) return;
   const manifest = files.get("package.json");
@@ -271,7 +294,7 @@ export const projectTools = CODING_TOOLS.filter((tool) =>
   ["apply_patch", "file_list", "file_read"].includes(tool.name),
 );
 
-async function applySourcePatch(files: Map<string, string>, args: unknown) {
+export async function applySourcePatch(files: Map<string, string>, args: unknown) {
   const { ops } = applyPatchSchema.parse(args);
   for (const { path } of ops) projectPath(path);
   const changes = await planPatch(
@@ -287,7 +310,7 @@ async function applySourcePatch(files: Map<string, string>, args: unknown) {
   return changes.map(({ rel, action }) => ({ path: rel, action }));
 }
 
-function readProjectTool(files: Files, name: string, args: unknown) {
+export function readProjectTool(files: Files, name: string, args: unknown) {
   if (name === "file_list") {
     const { path } = fileListSchema.parse(args);
     const prefix = path === "." ? "" : `${projectPath(path)}/`;
@@ -313,7 +336,8 @@ function readProjectTool(files: Files, name: string, args: unknown) {
   throw new WorkspaceError("invalid_input", "Tool ini tidak tersedia untuk proyek standalone.");
 }
 
-function projectToolError(error: unknown) {
+export function projectToolError(error: unknown) {
+  if (recoveryPauseFrom(error)) throw error;
   return JSON.stringify(
     error instanceof WorkspaceError
       ? errorFrom(error)
@@ -337,7 +361,9 @@ export async function proposeProjectMigration(project: Project, stack: Stack, br
   };
   const saved = await sql`
     UPDATE coding_projects SET pending_migration=${sql.json(proposal)}
-    WHERE id=${project.id} AND revision=${project.revision}`;
+    WHERE id=${project.id} AND organization_id=${project.organization_id}
+      AND user_id=${project.user_id} AND conversation_id=${project.conversation_id}
+      AND revision=${project.revision}`;
   return saved.count ? proposal : null;
 }
 
@@ -369,11 +395,14 @@ export async function projectMigrationDraft(
   let files = draft;
   let patchFailed = false;
   return {
-    appliedFiles: () => [...new Set([...previous.keys(), ...files.keys()])].map((path) => ({
-      path,
-      before: previous.get(path) ?? null,
-      after: files.get(path) ?? null,
-    })).filter(({ before, after }) => before !== after),
+    appliedFiles: () =>
+      [...new Set([...previous.keys(), ...files.keys()])]
+        .map((path) => ({
+          path,
+          before: previous.get(path) ?? null,
+          after: files.get(path) ?? null,
+        }))
+        .filter(({ before, after }) => before !== after),
     async runTool(name: string, args: unknown) {
       try {
         if (name === "apply_patch") {
@@ -427,7 +456,8 @@ export async function projectMigrationDraft(
           UPDATE coding_projects SET stack=${tx.json(proposal.stack)}, files=${source.files},
             source_key=${source.key}, revision=${revision}, pending_migration=NULL, build_status='idle',
             build_error=NULL, preview_url=NULL, preview_expires_at=NULL, updated_at=now(), build_attempt=NULL
-          WHERE id=${current.id}`;
+          WHERE id=${current.id} AND organization_id=${scope.orgId} AND user_id=${scope.userId}
+            AND conversation_id=${scope.conversationId}`;
         return null;
       });
     },
@@ -446,6 +476,7 @@ export function projectToolRunner(
         let applied: Change[] = [];
         let contents: Contents[] = [];
         const data = await sql.begin(async (tx) => {
+          await assertOperationOwnership(tx as unknown as typeof sql, scope);
           const project = await findProject(scope, tx as unknown as typeof sql, true);
           if (!project || project.revision !== expectedRevision) {
             throw new WorkspaceError(
@@ -457,9 +488,9 @@ export function projectToolRunner(
           const before = new Map(files);
           const changes = await applySourcePatch(files, args);
           contents = changes.map(({ path }) => ({
-              path,
-              before: before.get(path) ?? null,
-              after: files.get(path) ?? null,
+            path,
+            before: before.get(path) ?? null,
+            after: files.get(path) ?? null,
           }));
           applied = describeChanges(contents).changes;
           if (changes.some(({ path }) => path === "package.json")) {
@@ -471,8 +502,15 @@ export function projectToolRunner(
             UPDATE coding_projects SET files=${source.files}, source_key=${source.key},
               revision=${revision}, pending_migration=NULL, build_status='idle', build_error=NULL,
               preview_url=NULL, preview_expires_at=NULL, updated_at=now(), build_attempt=NULL
-            WHERE id=${project.id}`;
-          return { revision, changes };
+            WHERE id=${project.id} AND organization_id=${project.organization_id}
+              AND user_id=${project.user_id} AND conversation_id=${project.conversation_id}`;
+          const result = { revision, changes };
+          await recordOperationReceipt(tx as unknown as typeof sql, scope, {
+            kind: "project-patch",
+            resourceId: project.id,
+            data: { projectId: project.id, ...result },
+          });
+          return result;
         });
         expectedRevision = data.revision;
         await onChanges?.(applied, contents);

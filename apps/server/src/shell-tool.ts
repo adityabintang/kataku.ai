@@ -1,3 +1,5 @@
+import type { ToolExecutionResult } from "./coding/types";
+
 export const SHELL_APPROVAL_TTL_MS = 10 * 60 * 1000;
 const SHELL_TIMEOUT_MS = 15_000;
 const SHELL_MAX_OUTPUT_CHARS = 8_000;
@@ -157,6 +159,130 @@ export function validateShellCommand(input: unknown): ShellValidation {
 
 export function shellCwd() {
   return process.cwd();
+}
+
+/** Bound SDK approvals use asynchronous execution so lease heartbeats and Stop
+ * can run while the command is active. This function never retries a process. */
+export async function runApprovedShellCommand(
+  command: string,
+  options: { cwd: string; signal: AbortSignal },
+): Promise<ToolExecutionResult> {
+  const validated = validateShellCommand(command);
+  if (!validated.ok || validated.command !== command || options.cwd !== shellCwd()) {
+    return {
+      ok: false,
+      error: {
+        code: "command_denied",
+        message: "Perintah atau folder kerja persetujuan tidak lagi sesuai kebijakan.",
+      },
+    };
+  }
+  if (options.signal.aborted)
+    return {
+      ok: false,
+      error: { code: "cancelled", message: "Eksekusi dibatalkan sebelum dimulai." },
+    };
+  const started = Date.now();
+  const windows = process.platform === "win32";
+  let timedOut = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  const cancelReads = new Set<() => void>();
+  try {
+    const proc = Bun.spawn(
+      [
+        windows ? process.env.ComSpec || "cmd.exe" : "/bin/sh",
+        ...(windows ? ["/d", "/s", "/c"] : ["-c"]),
+        command,
+      ],
+      {
+        cwd: options.cwd,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        windowsHide: true,
+        env: { ...process.env, NO_COLOR: "1" },
+      },
+    );
+    const kill = () => {
+      try {
+        proc.kill();
+      } catch {
+        /* Process may already have exited. */
+      }
+      for (const cancel of cancelReads) cancel();
+    };
+    abort = kill;
+    options.signal.addEventListener("abort", abort, { once: true });
+    if (options.signal.aborted) kill();
+    timeout = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, SHELL_TIMEOUT_MS);
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader();
+      const cancel = () => {
+        void reader.cancel().catch(() => undefined);
+      };
+      cancelReads.add(cancel);
+      const decoder = new TextDecoder();
+      let text = "";
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          const chunk = decoder.decode(part.value, { stream: true });
+          if (text.length < SHELL_MAX_OUTPUT_CHARS)
+            text += chunk.slice(0, SHELL_MAX_OUTPUT_CHARS - text.length);
+        }
+        return (text + decoder.decode()).slice(0, SHELL_MAX_OUTPUT_CHARS);
+      } finally {
+        cancelReads.delete(cancel);
+        reader.releaseLock();
+      }
+    };
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      read(proc.stdout),
+      read(proc.stderr),
+    ]);
+    const result = { stdout, stderr, exitCode, durationMs: Date.now() - started };
+    if (options.signal.aborted)
+      return {
+        ...result,
+        ok: false,
+        error: {
+          code: "cancelled",
+          message: "Perintah dihentikan; hasilnya memerlukan pemeriksaan.",
+        },
+      };
+    if (timedOut)
+      return {
+        ...result,
+        ok: false,
+        error: {
+          code: "timeout",
+          message: "Perintah melewati batas waktu; hasilnya memerlukan pemeriksaan.",
+        },
+      };
+    return exitCode === 0
+      ? { ...result, ok: true }
+      : {
+          ...result,
+          ok: false,
+          error: { code: "command_failed", message: `Perintah selesai dengan kode ${exitCode}.` },
+        };
+  } catch {
+    abort?.();
+    return {
+      ok: false,
+      durationMs: Date.now() - started,
+      error: { code: "backend_error", message: "Hasil eksekusi shell tidak dapat dipastikan." },
+    };
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    if (abort) options.signal.removeEventListener("abort", abort);
+  }
 }
 
 export function runShellCommand(command: string): Promise<string> {

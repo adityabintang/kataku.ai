@@ -1,5 +1,7 @@
 import type { LLMMessage, ReasoningEffort } from "../llm";
 import type { ChatMode } from "../artifacts";
+import type { AgentRuntimeName, RuntimeCheckpointMetadata } from "./runtime";
+import type { AgentInputItem } from "@openai/agents";
 
 export type PersistentRunStatus =
   | "queued"
@@ -24,11 +26,12 @@ export interface AgentContextSummary {
   nextActions: string[];
 }
 
-export interface AgentCheckpointState {
+export interface AgentCheckpointState extends Partial<RuntimeCheckpointMetadata> {
   objective: string;
   messages: LLMMessage[];
   summary?: AgentContextSummary;
   mode?: ChatMode;
+  telegramOrigin?: { channelId: string; pairingId: string; chatId?: string };
   model: { provider: string; id: string; baseUrl?: string };
   reasoningEffort?: ReasoningEffort;
   round: number;
@@ -37,10 +40,14 @@ export interface AgentCheckpointState {
   workspaceId?: string;
   projectRevision?: string;
   referenceRevisionIds?: string[];
+  documentBases?: string[];
+  outputRevisionIds?: string[];
+  sdkSessionItems?: AgentInputItem[];
 }
 
 export interface LeasedRun {
   id: string;
+  runtime: AgentRuntimeName;
   organizationId: string;
   userId: string;
   agentId: string;
@@ -48,6 +55,7 @@ export interface LeasedRun {
   leaseOwner: string;
   leaseVersion: number;
   checkpointVersion: number;
+  providerRetryCount?: number;
   stopRequestedAt: string | null;
 }
 

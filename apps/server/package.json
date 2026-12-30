@@ -13,7 +13,10 @@
     "db:migrate": "bun src/migrate.ts",
     "test": "bun test",
     "smoke:artifacts": "bun src/smoke-artifacts.ts",
+    "smoke:browser": "bun src/smoke-browser.ts",
     "smoke:chat": "bun src/smoke-chat.ts",
+    "smoke:sdk-model": "bun src/agent-runtime/openai/smoke-model.ts",
+    "smoke:sdk-recovery": "bun src/agent-runtime/openai/smoke-recovery.ts",
     "smoke:daytona": "bun src/coding/smoke-daytona.ts",
     "setup:frontend-snapshot": "bun src/coding/setup-frontend-snapshot.ts",
     "smoke:workspace": "bun src/coding/smoke-workspace.ts"
@@ -21,12 +24,13 @@
   "dependencies": {
     "@daytona/sdk": "^0.227.0",
     "@kataku/shared-types": "workspace:*",
+    "@openai/agents": "0.25.0",
     "diff": "8",
     "fflate": "^0.8.4",
     "hono": "^4.9.0",
     "nodemailer": "^7.0.0",
     "postgres": "^3.4.7",
-    "zod": "^4.1.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/nodemailer": "^7.0.0",

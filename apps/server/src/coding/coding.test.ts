@@ -341,4 +341,17 @@ describe("approval after workspace was lost", () => {
     expect(r.error.code).toBe("no_workspace");
     expect(r.error.message).toContain("workspace_create");
   });
+  test("ledger recovery reattaches once without creating a workspace and keeps organization isolation", async () => {
+    let created = 0;
+    let attached = 0;
+    const rt = new CodingToolRuntime(async () => { created++; return new MemoryWorkspace("unexpected", {}); }, DEFAULT_LIMITS, undefined, undefined,
+      async (_ctx, id) => { attached++; return new MemoryWorkspace(id, { "a.txt": "saved" }); });
+    expect(await rt.restoreWorkspace(ctxA, "ws-recovered")).toBe(true);
+    expect(await rt.restoreWorkspace(ctxA, "ws-recovered")).toBe(true);
+    expect(await rt.restoreWorkspace(ctxA, "different-workspace")).toBe(false);
+    expect((await call(rt, "file_read", { path: "a.txt" })).stdout).toBe("1\tsaved");
+    expect((await call(rt, "file_read", { path: "a.txt" }, ctxB)).error?.code).toBe("no_workspace");
+    expect(created).toBe(0);
+    expect(attached).toBe(1);
+  });
 });

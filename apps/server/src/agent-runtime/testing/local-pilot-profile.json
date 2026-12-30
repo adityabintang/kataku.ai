@@ -1,0 +1,171 @@
+{
+  "evidence": "local-paired-real-engine-provider-artifacts",
+  "observedAt": "2026-12-30T15:25:59.546Z",
+  "cohorts": [
+    {
+      "scenario": "plan",
+      "legacy": {
+        "runtime": "legacy",
+        "n": 5,
+        "medianMs": 2910,
+        "medianTokens": 3609,
+        "medianModelMs": 2896,
+        "medianOutsideModelMs": 14,
+        "medianProviderBoundaryMs": 2893
+      },
+      "sdk": {
+        "runtime": "openai-agents",
+        "n": 5,
+        "medianMs": 2614,
+        "medianTokens": 3593,
+        "medianModelMs": 2565,
+        "medianOutsideModelMs": 92,
+        "medianProviderBoundaryMs": 2562
+      },
+      "latencyChangePercent": -10.171821305841922,
+      "tokenChangePercent": -0.44333610418398894
+    }
+  ],
+  "rows": [
+    {
+      "scenario": "plan",
+      "sample": 0,
+      "runtime": "legacy",
+      "runId": "a35074cd-8dd2-465c-9b2a-3bcfedf91eed",
+      "durationMs": 3659,
+      "modelMs": 3527,
+      "providerBoundaryMs": 3522,
+      "tokens": 3653,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 0,
+      "runtime": "openai-agents",
+      "runId": "bda2785a-8422-4ab2-bab7-65a6788e86d1",
+      "durationMs": 2342,
+      "modelMs": 2216,
+      "providerBoundaryMs": 2213,
+      "tokens": 3568,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 1,
+      "runtime": "openai-agents",
+      "runId": "377d5a14-84e8-4c95-8f7e-65d0e2957e9f",
+      "durationMs": 3453,
+      "modelMs": 3349,
+      "providerBoundaryMs": 3347,
+      "tokens": 3691,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 1,
+      "runtime": "legacy",
+      "runId": "790434c5-37b7-4f05-9926-3950f9e47381",
+      "durationMs": 2910,
+      "modelMs": 2896,
+      "providerBoundaryMs": 2893,
+      "tokens": 3610,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 2,
+      "runtime": "legacy",
+      "runId": "bbc7d730-c4a8-44bc-8583-91c65535cfce",
+      "durationMs": 2532,
+      "modelMs": 2518,
+      "providerBoundaryMs": 2515,
+      "tokens": 3609,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 2,
+      "runtime": "openai-agents",
+      "runId": "ac4beba9-b7b9-4c8e-a193-c71754e99926",
+      "durationMs": 2614,
+      "modelMs": 2565,
+      "providerBoundaryMs": 2562,
+      "tokens": 3573,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 3,
+      "runtime": "openai-agents",
+      "runId": "a21014e7-746e-4898-9747-cde89812baaf",
+      "durationMs": 2441,
+      "modelMs": 2349,
+      "providerBoundaryMs": 2346,
+      "tokens": 3606,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 3,
+      "runtime": "legacy",
+      "runId": "d020bf91-3f3e-477b-8b47-870cf97aaa12",
+      "durationMs": 3220,
+      "modelMs": 3208,
+      "providerBoundaryMs": 3200,
+      "tokens": 3581,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 4,
+      "runtime": "legacy",
+      "runId": "830a2b5c-64eb-4401-a777-bac02012b931",
+      "durationMs": 2466,
+      "modelMs": 2452,
+      "providerBoundaryMs": 2450,
+      "tokens": 3571,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 4,
+      "runtime": "openai-agents",
+      "runId": "b1021e5f-ca24-4aa6-aab2-0ecadfdfa958",
+      "durationMs": 3078,
+      "modelMs": 3037,
+      "providerBoundaryMs": 3034,
+      "tokens": 3593,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    }
+  ],
+  "limitations": [
+    "Five samples per runtime/scenario",
+    "Fixed synthetic output; no production cohort",
+    "Fresh conversation each run; alternating runtime order",
+    "No workspace/approval/browser; those have separate evidence",
+    "Duration is persisted completed_at minus created_at, consistently for resumed and fresh samples",
+    "Trailing whitespace differences are reported separately from task content matching",
+    "Profile provider boundary includes stream callbacks; it is not pure network latency and is unavailable for reused samples",
+    "--resume reuses completed runs; nonterminal runs require separate recovery and are never replaced"
+  ]
+}

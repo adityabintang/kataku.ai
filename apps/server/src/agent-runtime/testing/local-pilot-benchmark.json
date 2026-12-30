@@ -1,0 +1,299 @@
+{
+  "evidence": "local-paired-real-engine-provider-artifacts",
+  "observedAt": "2026-12-30T15:21:17.220Z",
+  "cohorts": [
+    {
+      "scenario": "plan",
+      "legacy": {
+        "runtime": "legacy",
+        "n": 5,
+        "medianMs": 2193,
+        "medianTokens": 3595,
+        "medianModelMs": 2161,
+        "medianOutsideModelMs": 15
+      },
+      "sdk": {
+        "runtime": "openai-agents",
+        "n": 5,
+        "medianMs": 2614,
+        "medianTokens": 3575,
+        "medianModelMs": 2572,
+        "medianOutsideModelMs": 96
+      },
+      "latencyChangePercent": 19.197446420428644,
+      "tokenChangePercent": -0.5563282336578546
+    },
+    {
+      "scenario": "agent",
+      "legacy": {
+        "runtime": "legacy",
+        "n": 5,
+        "medianMs": 2527,
+        "medianTokens": 7418,
+        "medianModelMs": 2506,
+        "medianOutsideModelMs": 21
+      },
+      "sdk": {
+        "runtime": "openai-agents",
+        "n": 5,
+        "medianMs": 2636,
+        "medianTokens": 7414,
+        "medianModelMs": 2508,
+        "medianOutsideModelMs": 55
+      },
+      "latencyChangePercent": 4.3134151167392165,
+      "tokenChangePercent": -0.053922890266921986
+    }
+  ],
+  "rows": [
+    {
+      "scenario": "plan",
+      "sample": 0,
+      "runtime": "legacy",
+      "runId": "89894f4f-e644-43d0-9e7a-b34b3509795f",
+      "durationMs": 2376,
+      "modelMs": 2238,
+      "tokens": 3557,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 0,
+      "runtime": "openai-agents",
+      "runId": "8c2ac401-4638-4721-ab98-5cedf715f2e8",
+      "durationMs": 2707,
+      "modelMs": 2590,
+      "tokens": 3578,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 1,
+      "runtime": "openai-agents",
+      "runId": "c5d701b8-5144-4d11-9ee6-d3837adb4c96",
+      "durationMs": 2147,
+      "modelMs": 1999,
+      "tokens": 3569,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 1,
+      "runtime": "legacy",
+      "runId": "4799f2bc-e2ab-4aaf-b825-567241491a3e",
+      "durationMs": 4153,
+      "modelMs": 4138,
+      "tokens": 3616,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 2,
+      "runtime": "legacy",
+      "runId": "25d37ddb-49d5-42bc-8c15-5a60a7c233b9",
+      "durationMs": 2193,
+      "modelMs": 2161,
+      "tokens": 3596,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 2,
+      "runtime": "openai-agents",
+      "runId": "ec649b0a-e329-4050-9da6-92755a332d44",
+      "durationMs": 3004,
+      "modelMs": 2949,
+      "tokens": 3575,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 3,
+      "runtime": "openai-agents",
+      "runId": "12e1612e-7cac-46c7-972d-6e02a50b8977",
+      "durationMs": 2099,
+      "modelMs": 2003,
+      "tokens": 3557,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 3,
+      "runtime": "legacy",
+      "runId": "eae7b18e-4d04-47ea-af8e-0f49788c89b5",
+      "durationMs": 1750,
+      "modelMs": 1737,
+      "tokens": 3555,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 4,
+      "runtime": "legacy",
+      "runId": "bc947de4-1b0f-4a9a-b937-47b7b0788754",
+      "durationMs": 2123,
+      "modelMs": 2111,
+      "tokens": 3595,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "plan",
+      "sample": 4,
+      "runtime": "openai-agents",
+      "runId": "601b5c09-bc7e-4a68-bf5d-d70dfeda638d",
+      "durationMs": 2614,
+      "modelMs": 2572,
+      "tokens": 3644,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": false
+    },
+    {
+      "scenario": "agent",
+      "sample": 0,
+      "runtime": "legacy",
+      "runId": "6e6bed1e-612f-4929-a2ef-6a93f12f0f84",
+      "durationMs": 2146,
+      "modelMs": 1900,
+      "tokens": 7418,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 0,
+      "runtime": "openai-agents",
+      "runId": "ffc44f6c-68f7-4a3a-880a-a5f29ef9bb4a",
+      "durationMs": 2636,
+      "modelMs": 2508,
+      "tokens": 7418,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 1,
+      "runtime": "openai-agents",
+      "runId": "d4dda4de-277c-4777-b28f-fbc1ba2d2965",
+      "durationMs": 2465,
+      "modelMs": 2339,
+      "tokens": 7406,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 1,
+      "runtime": "legacy",
+      "runId": "f416826b-eaae-4642-89d5-85bb8f9f9c39",
+      "durationMs": 3303,
+      "modelMs": 3231,
+      "tokens": 7415,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 2,
+      "runtime": "legacy",
+      "runId": "05935016-9d96-44bd-91ae-db0f6f124628",
+      "durationMs": 3868,
+      "modelMs": 3854,
+      "tokens": 7430,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 2,
+      "runtime": "openai-agents",
+      "runId": "bebef963-b36c-440e-a868-33bf937252f7",
+      "durationMs": 2368,
+      "modelMs": 2314,
+      "tokens": 7414,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 3,
+      "runtime": "openai-agents",
+      "runId": "af4cc0c2-83b1-4544-8628-df1fbee94ad7",
+      "durationMs": 2740,
+      "modelMs": 2688,
+      "tokens": 7408,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 3,
+      "runtime": "legacy",
+      "runId": "8cedd546-48a9-468a-b7fb-589b21728ee5",
+      "durationMs": 2527,
+      "modelMs": 2506,
+      "tokens": 7412,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 4,
+      "runtime": "legacy",
+      "runId": "e2a3118e-ec87-489c-9dcf-c9799f1e3c1a",
+      "durationMs": 2427,
+      "modelMs": 2414,
+      "tokens": 7420,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    },
+    {
+      "scenario": "agent",
+      "sample": 4,
+      "runtime": "openai-agents",
+      "runId": "dd830752-b865-484f-8237-161ac58662ac",
+      "durationMs": 3148,
+      "modelMs": 3093,
+      "tokens": 7480,
+      "requests": 2,
+      "tools": 1,
+      "exactOutputMatch": true
+    }
+  ],
+  "limitations": [
+    "Five samples per runtime/scenario",
+    "Fixed synthetic output; no production cohort",
+    "Fresh conversation each run; alternating runtime order",
+    "No workspace/approval/browser; those have separate evidence",
+    "Duration is persisted completed_at minus created_at, consistently for resumed and fresh samples",
+    "Trailing whitespace differences are reported separately from task content matching",
+    "--resume reuses completed runs; nonterminal runs require separate recovery and are never replaced"
+  ]
+}

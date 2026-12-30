@@ -7,7 +7,9 @@ import postgres from "postgres";
 const baseUrl = new URL(process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/kataku");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(baseUrl.hostname));
 const name = `artifact_smoke_${randomUUID().replaceAll("-", "")}`;
-const daytonaKey = process.env.ARTIFACT_SMOKE_DAYTONA === "1" ? process.env.DAYTONA_API_KEY : undefined;
+const memoryRepository = process.env.ARTIFACT_SMOKE_MEMORY_REPOSITORY === "1";
+assert.ok(!memoryRepository || process.env.ARTIFACT_SMOKE_DAYTONA !== "1", "Choose memory or real Daytona fixture");
+const daytonaKey = memoryRepository ? "memory-fixture-only" : process.env.ARTIFACT_SMOKE_DAYTONA === "1" ? process.env.DAYTONA_API_KEY : undefined;
 if (process.env.ARTIFACT_SMOKE_DAYTONA === "1") assert.ok(daytonaKey, "DAYTONA_API_KEY is required");
 const root = postgres(baseUrl.href, { max: 1, onnotice: () => {} });
 const [liveModel] = process.env.ARTIFACT_SMOKE_LIVE_MODEL === "1" ? await root<{
@@ -43,6 +45,9 @@ try {
   close = () => sql.end();
   const { encryptSecret, sha256 } = await import("./crypto");
   const { registry } = await import("./llm");
+  // This fixture asserts synchronous HTTP responses and does not start a worker.
+  const { agentRuntimeConfig } = await import("./agent-runtime/config");
+  agentRuntimeConfig.enabled = false;
   const endpoint = (await import("./index")).default;
   const accounts = await sql<{ id: string }[]>`INSERT INTO users(email) VALUES('first@example.test'),('second@example.test') RETURNING id`;
   const orgs = await sql<{ id: string }[]>`INSERT INTO organizations(name) VALUES('First'),('Second') RETURNING id`;
@@ -100,6 +105,22 @@ try {
         } });
       }
       const userText = messages.filter((message) => message.role === "user").at(-1)!.content;
+      if (userText === "Browser clarification answer") {
+        return { content: "Browser clarification resumed.", toolCalls: [] };
+      }
+      if (userText === "Browser stop" || userText === "Browser reconnect") {
+        assert.ok(options?.onText);
+        const prefix = userText === "Browser stop" ? "Stop fixture pending." : "Reconnect fixture pending.";
+        const final = userText === "Browser stop" ? "STOP FIXTURE MUST NOT COMPLETE" : "Reconnect fixture completed.";
+        await options.onText(prefix);
+        for (let tick = 0; tick < 30; tick++) {
+          options.signal?.throwIfAborted();
+          await Bun.sleep(150);
+        }
+        options.signal?.throwIfAborted();
+        await options.onText(final);
+        return { content: final, toolCalls: [] };
+      }
       if (userText === "Streaming answer") {
         assert.ok(options?.onText);
         await options.onText("Bagian pertama.");
@@ -137,7 +158,9 @@ try {
           : reply === "second"
             ? [{ type: "replace", path: "fixture.ts", oldText: "fixture = 1", newText: "fixture = 2" },
                { type: "delete", path: "remove.txt" }]
-            : [{ type: "write", path: "rejected.ts", content: "export const rejected = true;\n" }];
+            : reply === "expire"
+              ? [{ type: "write", path: "expired.ts", content: "export const expired = true;\n" }]
+              : [{ type: "write", path: "rejected.ts", content: "export const rejected = true;\n" }];
         return call("apply_patch", { ops });
       }
       if (userText === "Build PRD") {
@@ -198,6 +221,13 @@ try {
   const clarify = await chat({ mode: "agent", conversationId, content: "Unclear" });
   assert.equal(clarify.message.content, "File mana yang ingin diubah?");
   assert.equal(clarify.message.artifacts, undefined);
+  if (agentRuntimeConfig.runtime === "openai-agents") {
+    // This is an independent clarification fixture; end its durable waiting
+    // run before starting unrelated build scenarios in the same conversation.
+    await json(`/api/coding-runs/${clarify.codingRunId}/stop`, {});
+    const stopped = await json(`/api/coding-runs/${clarify.codingRunId}`);
+    assert.equal(stopped.status, "cancelled");
+  }
   const unknownRef = await request("/api/chat", { agentId, conversationId, mode: "plan", content: "Missing reference", references: [randomUUID()] });
   assert.equal(unknownRef.status, 404);
   const sizeTest = await Promise.all(["one.txt", "two.txt", "three.txt"].map((name) => json("/api/artifacts", { name, content: "x".repeat(150000) })));
@@ -207,6 +237,12 @@ try {
   const built = await chat({ mode: "agent", conversationId, content: "Build PRD", references: [baseRevisionId], reasoningEffort: "high" });
   assert.equal(built.conversation.id, conversationId);
   const run = await json(`/api/coding-runs/${built.codingRunId}/events`);
+  if (agentRuntimeConfig.runtime === "openai-agents") {
+    const ledger = await sql`SELECT tool_name,operation_key,status FROM agent_tool_executions WHERE run_id=${built.codingRunId}`;
+    assert.ok(ledger.some(row => row.tool_name === "start_project" && row.status === "completed"));
+    assert.ok(ledger.some(row => row.tool_name === "apply_patch" && row.status === "completed"));
+    assert.ok(ledger.every(row => String(row.operation_key).startsWith(`${built.codingRunId}:`)));
+  }
   assert.ok(built.message.artifacts?.some((artifact: any) => artifact.name === "index.html"), JSON.stringify(run));
   const project = await json(`/api/conversations/${conversationId}/project`);
   assert.ok(project.project);
@@ -245,6 +281,15 @@ try {
   assert.deepEqual((await json(`/api/agents/${agentId}/chat-options`)).reasoningEfforts, ["auto"]);
   assert.equal((await request("/api/chat", { agentId, mode: "plan", content: "Unsupported", reasoningEffort: "medium" })).status, 400);
   if (process.env.ARTIFACT_SMOKE_BROWSER) {
+    if (memoryRepository) {
+      const { DaytonaWorkspace } = await import("./coding/adapters/daytona");
+      const { MemoryWorkspace } = await import("./coding/adapters/memory");
+      DaytonaWorkspace.create = async () => new MemoryWorkspace(randomUUID(), { README: "Fixture repository" }) as unknown as Awaited<ReturnType<typeof DaytonaWorkspace.create>>;
+      const [approvalAgent] = await sql`INSERT INTO agents(organization_id,owner_user_id,name,model_config)
+        VALUES(${org},${user},'Browser approval',${sql.json({ provider: "openai", model: "gpt-5-mini", codingTools: true })}) RETURNING id`;
+      await sql`INSERT INTO llm_credentials(organization_id,agent_id,provider,encrypted_key)
+        VALUES(${org},${approvalAgent!.id},'openai',${encryptSecret('fixture-only')})`;
+    }
     await sql`UPDATE agents SET model_config=${sql.json({ provider: "openai", model: "gpt-5-mini" })} WHERE id=${agentId}`;
     const { smokeArtifactBrowser } = await import("./smoke-artifacts-browser");
     if (liveModel) {
@@ -253,16 +298,74 @@ try {
       await sql`INSERT INTO llm_credentials(organization_id,agent_id,provider,encrypted_key)
         VALUES(${org},${modelAgent!.id},'custom',${liveModel.encrypted_key})`;
     }
-    if (daytonaKey) process.env.DAYTONA_API_KEY = daytonaKey;
+    if (daytonaKey && !memoryRepository) process.env.DAYTONA_API_KEY = daytonaKey;
     try {
-      await smokeArtifactBrowser(process.env.ARTIFACT_SMOKE_BROWSER, endpoint.fetch, org, (id) => { baseRevisionId = id; }, Boolean(liveModel), Boolean(daytonaKey));
+      const browserChatResponses: { status: number; runStatus?: string }[] = [];
+      await smokeArtifactBrowser(process.env.ARTIFACT_SMOKE_BROWSER, async (request) => {
+        if (memoryRepository && new URL(request.url).pathname === "/api/chat" && request.method === "POST") {
+          const input = await request.clone().json() as { content?: string };
+          if (input.content === "Repository first") process.env.DAYTONA_API_KEY = "memory-fixture-only";
+        }
+        const response = await endpoint.fetch(request);
+        if (new URL(request.url).pathname === "/api/chat" && request.method === "POST") {
+          const body = await response.clone().json().catch(() => ({})) as { status?: string };
+          browserChatResponses.push({ status: response.status, runStatus: body.status });
+        }
+        return response;
+      }, org, (id) => { baseRevisionId = id; }, Boolean(liveModel), Boolean(daytonaKey) && !memoryRepository,
+      memoryRepository ? async () => {
+        // Advance only this temporary fixture's review deadline. The normal GET
+        // route must perform expiry; the fixture does not set status or run state.
+        const rows = await sql`UPDATE shell_approvals s SET expires_at=clock_timestamp()-interval '1 second'
+          FROM agents a WHERE a.id=s.agent_id AND a.name='Browser approval'
+          AND s.organization_id=${org} AND s.user_id=${user} AND s.status='pending' RETURNING s.id`;
+        assert.equal(rows.length, 1, "Exactly one pending fixture review must be aged");
+      } : undefined);
+      if (agentRuntimeConfig.runtime === "openai-agents") {
+        assert.ok(browserChatResponses.some((response) => response.status === 200 && response.runStatus === "cancelled"),
+          "Outstanding chat request must return structured user cancellation");
+        assert.ok(browserChatResponses.every((response) => response.status < 500), "Browser chat must not return HTTP 500");
+        const stopped = await sql`SELECT r.status FROM coding_runs r JOIN messages m ON m.id=r.prompt_message_id
+          WHERE r.organization_id=${org} AND r.user_id=${user} AND m.content='Browser stop'`;
+        assert.equal(stopped.length, 1);
+        assert.equal(stopped[0]!.status, "cancelled", "Browser Stop must persist cancellation");
+        const reconnected = await sql`SELECT r.status,r.assistant_message_id FROM coding_runs r
+          JOIN messages m ON m.id=r.prompt_message_id
+          WHERE r.organization_id=${org} AND r.user_id=${user} AND m.content='Browser reconnect'`;
+        assert.equal(reconnected.length, 1, "Reconnect must reuse the original run");
+        assert.equal(reconnected[0]!.status, "completed");
+        assert.ok(reconnected[0]!.assistant_message_id);
+      }
       if (liveModel) {
         const [streamed] = await sql`SELECT 1 FROM coding_run_events e JOIN coding_runs r ON r.id=e.run_id
           JOIN agents a ON a.id=r.agent_id WHERE a.organization_id=${org} AND a.name='Live model smoke' AND e.kind='answer.delta' LIMIT 1`;
         assert.ok(streamed, "The configured provider emitted no visible text deltas");
       }
+      if (memoryRepository) {
+        const rejected = await sql`SELECT s.status,s.executed_at,s.execution_uncertain FROM shell_approvals s
+          JOIN agents a ON a.id=s.agent_id WHERE s.organization_id=${org} AND s.user_id=${user}
+          AND a.name='Browser approval' AND s.status='rejected'`;
+        assert.equal(rejected.length, 1, "Browser rejection must persist exactly one rejected approval");
+        assert.equal(rejected[0]!.executed_at, null);
+        assert.equal(rejected[0]!.execution_uncertain, false);
+        const [artifact] = await sql`SELECT count(*)::int AS total FROM chat_artifacts
+          WHERE organization_id=${org} AND user_id=${user} AND name='rejected.ts'`;
+        assert.equal(artifact!.total, 0, "Rejected browser proposal must not publish an artifact");
+        const expired = await sql`SELECT s.executed_at,s.execution_uncertain,r.status AS run_status,r.completion_reason
+          FROM shell_approvals s JOIN agents a ON a.id=s.agent_id
+          JOIN coding_runs r ON r.id=s.run_id AND r.organization_id=s.organization_id AND r.user_id=s.user_id
+          WHERE s.organization_id=${org} AND s.user_id=${user} AND a.name='Browser approval' AND s.status='expired'`;
+        assert.equal(expired.length, 1);
+        assert.equal(expired[0]!.executed_at, null);
+        assert.equal(expired[0]!.execution_uncertain, false);
+        assert.equal(expired[0]!.run_status, "cancelled");
+        assert.equal(expired[0]!.completion_reason, "approval_expired");
+        const [expiredArtifact] = await sql`SELECT count(*)::int AS total FROM chat_artifacts
+          WHERE organization_id=${org} AND user_id=${user} AND name='expired.ts'`;
+        assert.equal(expiredArtifact!.total, 0);
+      }
     } finally {
-      if (daytonaKey) {
+      if (daytonaKey && !memoryRepository) {
         const previews = await sql<{ workspace_id: string }[]>`SELECT workspace_id FROM coding_projects
           WHERE organization_id=${org} AND user_id=${user} AND workspace_id IS NOT NULL`;
         const { createDaytonaClient } = await import("./coding/daytona-sandbox");
@@ -272,7 +375,15 @@ try {
     }
   }
   if (daytonaKey) {
+    resumedRepoTurns = 0;
     process.env.DAYTONA_API_KEY = daytonaKey;
+    if (memoryRepository) {
+      const { DaytonaWorkspace } = await import("./coding/adapters/daytona");
+      const { MemoryWorkspace } = await import("./coding/adapters/memory");
+      // Only this disposable process substitutes cloud creation; all approval,
+      // ledger, HTTP and artifact publication code remains the application path.
+      DaytonaWorkspace.create = async () => new MemoryWorkspace(randomUUID(), { "README": "Fixture repository" }) as unknown as Awaited<ReturnType<typeof DaytonaWorkspace.create>>;
+    }
     const { getCodingRuntime } = await import("./coding/runtime");
     const changeModel = (model: string) => sql`
       UPDATE agents SET model_config=${sql.json({ provider: "openai", model, codingTools: true })} WHERE id=${agentId}`;
@@ -280,7 +391,13 @@ try {
     const repository = await json(`/api/agents/${agentId}/chat-conversation`, { content: "Repository smoke" });
     const repoScope = { orgId: org, userId: user, agentId, conversationId: repository.id };
     const repoMessages = async () => (await json(`/api/conversations/${repository.id}/messages`)).messages as any[];
-    const repoArtifacts = async () => (await repoMessages()).flatMap((message) => message.artifacts ?? []);
+    const repoArtifacts = async () => {
+      const links = (await repoMessages()).flatMap((message) => message.artifacts ?? []);
+      // The approval audit message and final SDK response can link the same
+      // immutable revision. Count revisions, preserving separate versions.
+      assert.ok(links.every((link) => link.revisionId));
+      return [...new Map(links.map((link) => [link.revisionId, link])).values()];
+    };
     const propose = async (content: string) => {
       const result = await chat({ mode: "agent", content, conversationId: repository.id, reasoningEffort: "high" });
       const { approvals } = await json(`/api/conversations/${repository.id}/shell-approvals`);
@@ -298,9 +415,9 @@ try {
       await changeModel("gpt-4.1");
       assert.equal((await decide(proposed, "approved")).status, "executed");
       const firstArtifacts = await repoArtifacts();
-      assert.deepEqual(firstArtifacts.map((artifact) => artifact.name).sort(), ["fixture.ts", "remove.txt"]);
+      assert.deepEqual(firstArtifacts.map((artifact) => artifact.name).sort(), ["fixture.ts", "remove.txt"], "First approval artifact links");
       const firstRevision = firstArtifacts.find((artifact) => artifact.name === "fixture.ts");
-      assert.equal(resumedRepoTurns, 1);
+      assert.equal(resumedRepoTurns, 1, "First approval resume count");
       await changeModel("gpt-5-mini");
       const proposedSecond = await propose("Repository second");
       assert.equal((await decide(proposedSecond, "approved")).status, "executed");
@@ -317,7 +434,7 @@ try {
       assert.equal(resumedRepoTurns, 2);
       const read = await chat({ mode: "plan", conversationId: repository.id, content: "Repository read" });
       assert.equal(read.message.content, "File read in Plan");
-      console.log("Daytona repository approval smoke passed");
+      console.log(`${memoryRepository ? "Memory" : "Daytona"} repository approval smoke passed`);
     } finally {
       await getCodingRuntime().releaseConversation(repoScope);
     }

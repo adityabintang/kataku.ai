@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { decryptSecret, newCode, sha256 } from "./crypto";
-import { sql } from "./db";
+import { sql, withTenant } from "./db";
 import { chatWithAgent } from "./engine";
 import { normalizeMarkdownAnswer } from "./markdown";
 
@@ -9,6 +9,7 @@ export async function telegramApi(token: string, method: string, body: unknown) 
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
   });
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok)
@@ -63,7 +64,10 @@ export async function handleTelegramUpdate(channel: any, update: any) {
   }
   if (cu.status !== "allowed") return;
 
-  const agent = (await sql<any[]>`SELECT * FROM agents WHERE id=${channel.agent_id} LIMIT 1`)[0];
+  const agent = (
+    await sql<any[]>`SELECT * FROM agents
+      WHERE id=${channel.agent_id} AND organization_id=${channel.organization_id} LIMIT 1`
+  )[0];
   if (!agent) return;
   // Channel role does NOT derive from org role (PRD 8.7)
   const result = await chatWithAgent({
@@ -74,8 +78,62 @@ export async function handleTelegramUpdate(channel: any, update: any) {
     source: "telegram",
     channelRole: cu.role,
     channelId: channel.id,
+    pairingId: cu.id,
+    telegramChatId: String(chatId),
   });
+  if ("telegramReplyQueued" in result && result.telegramReplyQueued) {
+    await deliverQueuedTelegramReply(channel.organization_id, cu.user_id, result.message.id);
+    return;
+  }
   await send(result.message.content);
+}
+
+export async function deliverQueuedTelegramReply(orgId: string, userId: string, messageId: string) {
+  const delivery = await withTenant(orgId, userId, async (db) => {
+    const [claim] = await db`UPDATE telegram_run_replies SET status='sending'
+      WHERE message_id=${messageId} AND organization_id=${orgId} AND user_id=${userId}
+        AND status='pending' RETURNING *`;
+    if (!claim) return;
+    const [target] = await db`SELECT c.credentials_encrypted,m.content FROM coding_runs r
+      JOIN channels c ON c.agent_id=r.agent_id AND c.organization_id=r.organization_id
+      JOIN channel_users cu ON cu.channel_id=c.id AND cu.user_id=r.user_id
+      JOIN messages m ON m.conversation_id=r.conversation_id
+      WHERE r.id=${claim.run_id} AND r.organization_id=${orgId} AND r.user_id=${userId}
+        AND c.id=${claim.channel_id} AND c.type='telegram' AND cu.id=${claim.pairing_id} AND cu.status='allowed'
+        AND m.id=${messageId} AND m.role='assistant' AND m.source='telegram' FOR SHARE OF c,cu`;
+    if (!target) {
+      await db`UPDATE telegram_run_replies SET status='revoked'
+        WHERE message_id=${messageId} AND organization_id=${orgId} AND user_id=${userId}`;
+      return;
+    }
+    return {
+      token: decryptSecret(target.credentials_encrypted),
+      chatId: claim.chat_id,
+      text: target.content,
+    };
+  });
+  if (!delivery) return;
+  let status = "sent";
+  try {
+    await sendTelegramText(delivery.token, delivery.chatId, delivery.text);
+  } catch {
+    // A timeout may follow acceptance of one or more chunks by Telegram.
+    status = "uncertain";
+  }
+  await withTenant(
+    orgId,
+    userId,
+    (db) => db`UPDATE telegram_run_replies SET status=${status}
+    WHERE message_id=${messageId} AND organization_id=${orgId} AND user_id=${userId}
+      AND status='sending'`,
+  );
+}
+
+export async function recoverTelegramReplies() {
+  const rows = await sql`SELECT organization_id,user_id,message_id FROM telegram_run_replies
+    WHERE status='pending' ORDER BY created_at LIMIT 8`;
+  for (const row of rows)
+    await deliverQueuedTelegramReply(row.organization_id, row.user_id, row.message_id);
 }
 
 export async function deliverProactive(channel: any, externalChatId: string, text: string) {
@@ -96,7 +154,10 @@ export async function sendTelegramText(token: string, chatId: string | number, t
       });
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes("can't parse entities")) throw error;
-      await telegramApi(token, "sendMessage", { chat_id: chatId, text: stripTelegramMarkdown(chunk) });
+      await telegramApi(token, "sendMessage", {
+        chat_id: chatId,
+        text: stripTelegramMarkdown(chunk),
+      });
     }
   }
 }
@@ -151,7 +212,10 @@ function escapeTelegramInline(value: string) {
       placeholders.push(`[${escapeTelegramText(label)}](${url.replace(/[\\)]/g, "\\$&")})`);
       return `\u0000${placeholders.length - 1}\u0000`;
     });
-  return escapeTelegramText(protectedValue).replace(/\u0000(\d+)\u0000/g, (_, index: string) => placeholders[Number(index)]!);
+  return escapeTelegramText(protectedValue).replace(
+    /\u0000(\d+)\u0000/g,
+    (_, index: string) => placeholders[Number(index)]!,
+  );
 }
 
 function stripTelegramMarkdown(value: string) {

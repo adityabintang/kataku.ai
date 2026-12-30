@@ -4,6 +4,8 @@ import type { Contents } from "./coding/changes";
 import type { ProjectScope } from "./coding/projects";
 import { redactSecrets } from "./coding/workspace";
 import type { ToolDef } from "./llm";
+import { recoveryPauseFrom } from "./agent-runtime/decisions";
+import type { sql } from "./db";
 
 export const saveDocumentTool: ToolDef = {
   name: "save_document",
@@ -59,7 +61,7 @@ export function artifactKind(path: string) {
   return /\.(?:md|txt|csv|tsv|log)$/i.test(path) ? "document" : "code";
 }
 
-export async function publishSourceArtifacts(scope: ArtifactScope, source: string, files: Contents[], outputs: Map<string, string>) {
+export async function publishSourceArtifacts(scope: ArtifactScope, source: string, files: Contents[], outputs: Map<string, string>, transaction?: typeof sql) {
   for (const { path, before, after } of files) {
     if (after === null || after === before || !publishablePath(path) ||
       Buffer.byteLength(after) > sourceArtifactLimit || after.includes("\0") || redactSecrets(after) !== after ||
@@ -70,7 +72,7 @@ export async function publishSourceArtifacts(scope: ArtifactScope, source: strin
       kind: artifactKind(path),
       sourceKey: `${source}:${path}`,
       fromSource: true,
-    });
+    }, transaction);
     outputs.set(artifact.artifactId, artifact.revisionId);
   }
 }
@@ -117,6 +119,7 @@ export function createArtifactToolRunner(scope: ProjectScope, mode: ChatMode, al
       allowedDocumentBases.add(artifact.revisionId);
       return JSON.stringify({ ok: true, data: artifact });
     } catch (error) {
+      if (recoveryPauseFrom(error)) throw error;
       const message = error instanceof ArtifactError ? error.message : "Periksa nama dan isi file sebelum menyimpan.";
       return JSON.stringify({ ok: false, error: { code: error instanceof ArtifactError && error.status === 409 ? "stale_revision" : "invalid_artifact", message } });
     }

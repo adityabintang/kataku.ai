@@ -103,6 +103,8 @@ export async function withTaskSandbox<T>(
   try {
     return await fn(sandbox);
   } finally {
-    await sandbox.delete(60).catch(() => undefined);
+    // Cleanup is part of the task's result: a failed delete must not be
+    // reported as a successful lifecycle or leave an unnoticed cloud sandbox.
+    await sandbox.delete(60);
   }
 }

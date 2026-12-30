@@ -819,10 +819,11 @@ function Dashboard({
         setReferences([]);
         setPickedSkill(null);
       }
-      if (result.status === "queued" && result.runId && result.conversationId) {
+      if (["queued", "retrying"].includes(result.status) && result.runId && result.conversationId) {
         const queuedRun: CodingRun = {
           id: result.runId,
-          status: "queued",
+          status: result.status,
+          retryAt: result.retryAt ?? null,
           createdAt: new Date().toISOString(),
         };
         setCodingRuns((current) => current.some((run) => run.id === queuedRun.id) ? current : [...current, queuedRun]);

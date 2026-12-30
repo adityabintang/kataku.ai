@@ -44,7 +44,7 @@ try {
 
   const { sql } = await import("./db");
   close = () => sql.end();
-  const { encryptSecret, sha256 } = await import("./crypto");
+  const { decryptSecret, encryptSecret, sha256 } = await import("./crypto");
   const { registry } = await import("./llm");
   const { agentRuntimeConfig } = await import("./agent-runtime/config");
   agentRuntimeConfig.enabled = false;
@@ -78,17 +78,41 @@ try {
   const call = (name: string, args: Record<string, unknown>) => ({ id: randomUUID(), name, arguments: args });
   let lastSeen: string[] = [];
   let answers = 0;
+  let transientAttempts = 0;
+  let forbiddenAttempts = 0;
+  let durableModelRequests = 0;
   registry.register("openai", {
     chat: async (messages, tools, _key, _model, _url, options) => {
       const system = messages[0]!.content;
       const userText = messages.filter((message) => message.role === "user").at(-1)!.content;
       const last = messages.at(-1)!;
+      if (userText.startsWith("Approval publication HTTP")) {
+        const results = messages.filter(message => message.role === "tool");
+        if (!results.length) return {content:"",toolCalls:[call("workspace_create",{})]};
+        if (results.length === 1) return {content:"",toolCalls:[call("command_run",{command:"npm install"})]};
+        assert.equal(JSON.parse(last.content).ok,true,"The model must wait for definitive approval publication");
+        return {content:"Approval HTTP recovery complete.",toolCalls:[]};
+      }
+      if (["Ledger crash fixture", "Receipt crash fixture", "Checkpoint crash fixture"].includes(userText)) {
+        durableModelRequests++;
+        if (last.role === "tool") return { content: "Durable artifact complete.", toolCalls: [], usage: { inputTokens: 50, outputTokens: 5, totalTokens: 55, source: "provider" as const } };
+        return { content: "", toolCalls: [call("save_output_file", { name: userText === "Checkpoint crash fixture" ? "checkpoint-fixture.txt" : userText === "Receipt crash fixture" ? "receipt-fixture.txt" : "durable-fixture.txt", content: "Fixture artifact saved once." })], usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, source: "provider" as const } };
+      }
+      if (userText === "Transient fixture") {
+        transientAttempts++;
+        if (transientAttempts === 1) throw new Error("Provider error 503: temporary fixture failure");
+        return { content: "Recovered fixture.", toolCalls: [] };
+      }
+      if (userText === "Forbidden fixture") {
+        forbiddenAttempts++;
+        throw new Error("Provider error 403: forbidden fixture credential");
+      }
       if (system.includes("agent spesialis")) {
         if (last.role === "tool") return { content: "Temuan peneliti", toolCalls: [] };
         return { content: "", toolCalls: [call("web_search", { query: "panduan" })] };
       }
       lastSeen = messages.filter((message) => message.role !== "system").map((message) => message.content);
-      if (userText === "Rusak") throw new Error("Provider error 500: token=abcdef1234567890");
+      if (userText === "Rusak") throw new Error("Provider error 403: token=abcdef1234567890");
       if (userText === "Shell") {
         if (last.role === "tool") return { content: "Menunggu persetujuan.", toolCalls: [] };
         return { content: "", toolCalls: [call("run_shell_command", { command: "pwd" })] };
@@ -247,7 +271,7 @@ try {
   const finished = async (runId: string) => {
     for (let attempt = 0; attempt < 200; attempt++) {
       const run = await json(`/api/coding-runs/${runId}`);
-      if (["completed", "failed", "cancelled"].includes(run.status)) return run;
+      if (["completed", "failed", "cancelled", "paused"].includes(run.status)) return run;
       await Bun.sleep(50);
     }
     throw new Error("Run did not finish");
@@ -267,7 +291,165 @@ try {
   assert.equal(thread.messages[1].versions.ids.length, 2);
   assert.ok((await sql`SELECT count(*)::int AS n FROM messages WHERE conversation_id=${queued.conversationId} AND role='user'`)[0]!.n === 1);
 
-  console.log("Chat HTTP smoke passed");
+  const transient = await chat({ mode: "agent", content: "Transient fixture" });
+  assert.equal((await finished(transient.runId)).status, "completed");
+  assert.equal(transientAttempts, 2);
+  assert.ok((await sql`SELECT seq FROM coding_run_events WHERE run_id=${transient.runId} AND kind='run.retrying'`).length > 0);
+  const forbidden = await chat({ mode: "agent", content: "Forbidden fixture" });
+  assert.equal((await finished(forbidden.runId)).status, "failed");
+  assert.equal(forbiddenAttempts, 1);
+  assert.equal((await sql`SELECT seq FROM coding_run_events WHERE run_id=${forbidden.runId} AND kind='run.retrying'`).length, 0);
+  if (agentRuntimeConfig.runtime === "openai-agents") {
+    const { PostgresRunDecisionStore } = await import("./agent-runtime/postgres-decisions");
+    const complete = PostgresRunDecisionStore.prototype.complete;
+    let injected = false;
+    PostgresRunDecisionStore.prototype.complete = async function (decision) {
+      if (!injected && decision.result.toolCalls.some(call => call.name === "save_output_file" && call.arguments.name === "durable-fixture.txt")) {
+        injected = true;
+        throw new Error("Injected crash after ledger result and checkpoint, before decision completion");
+      }
+      return complete.call(this, decision);
+    };
+    try {
+      const durable = await chat({ mode: "agent", content: "Ledger crash fixture" });
+      assert.equal((await finished(durable.runId)).status, "failed");
+      assert.equal(injected, true);
+      assert.equal(durableModelRequests, 1);
+      await json(`/api/coding-runs/${durable.runId}/resume`, {});
+      const recovered = await finished(durable.runId);
+      assert.equal(recovered.status, "completed");
+      assert.equal(durableModelRequests, 2, "Saved decision replay must not request another tool decision");
+      assert.equal(Number(recovered.input_tokens), 150);
+      assert.equal(Number(recovered.output_tokens), 25);
+      assert.equal(Number(recovered.total_tokens), 175, "Replayed decisions must not double count tokens");
+      const artifacts = await sql`SELECT r.id FROM chat_artifacts a JOIN chat_artifact_revisions r ON r.artifact_id=a.id
+        WHERE a.organization_id=${org!.id} AND a.user_id=${user!.id} AND a.name='durable-fixture.txt'`;
+      assert.equal(artifacts.length, 1, "Completed artifact operation must not create a second revision");
+      const viewAfterRecovery = await view(durable.conversationId);
+      assert.ok(viewAfterRecovery.messages.at(-1).artifacts?.some((a: any) => a.revisionId === artifacts[0]!.id), "Restored artifact output must remain linked to the final response");
+      assert.equal((await sql`SELECT id FROM agent_model_requests WHERE run_id=${durable.runId}`).length, 2);
+    } finally { PostgresRunDecisionStore.prototype.complete = complete; }
+    const execute = PostgresRunDecisionStore.prototype.execute;
+    let receiptCrashInjected = false;
+    PostgresRunDecisionStore.prototype.execute = async function (decision, position, call, invoke, capture) {
+      return execute.call(this, decision, position, call, async () => {
+        const output = await invoke();
+        if (!receiptCrashInjected && call.name === "save_output_file" && call.arguments.name === "receipt-fixture.txt") {
+          receiptCrashInjected = true;
+          throw new Error("Injected crash after artifact receipt commit before ledger result");
+        }
+        return output;
+      }, capture);
+    };
+    try {
+      const before = durableModelRequests;
+      const receiptRun = await chat({ mode: "agent", content: "Receipt crash fixture" });
+      assert.equal((await finished(receiptRun.runId)).status, "paused");
+      assert.equal(receiptCrashInjected, true);
+      assert.equal(durableModelRequests, before + 1);
+      assert.equal((await sql`SELECT id FROM agent_tool_executions WHERE run_id=${receiptRun.runId} AND status='uncertain'`).length, 1);
+      assert.equal((await sql`SELECT id FROM agent_operation_receipts WHERE run_id=${receiptRun.runId} AND kind='artifact'`).length, 1);
+      await json(`/api/coding-runs/${receiptRun.runId}/resume`, {});
+      const recovered = await finished(receiptRun.runId);
+      assert.equal(recovered.status, "completed");
+      assert.equal(durableModelRequests, before + 2);
+      assert.equal(Number(recovered.total_tokens), 175);
+      const revisions = await sql`SELECT r.id FROM chat_artifacts a JOIN chat_artifact_revisions r ON r.artifact_id=a.id
+        WHERE a.organization_id=${org!.id} AND a.user_id=${user!.id} AND a.name='receipt-fixture.txt'`;
+      assert.equal(revisions.length, 1, "Receipt reconciliation must not repeat the artifact mutation");
+      assert.ok((await view(receiptRun.conversationId)).messages.at(-1).artifacts?.some((a: any) => a.revisionId === revisions[0]!.id));
+    } finally { PostgresRunDecisionStore.prototype.execute = execute; }
+    let checkpointCrashInjected = false;
+    PostgresRunDecisionStore.prototype.complete = async function (decision) {
+      await complete.call(this, decision);
+      if (!checkpointCrashInjected && decision.result.toolCalls.some(call => call.arguments.name === "checkpoint-fixture.txt")) {
+        checkpointCrashInjected = true;
+        throw new Error("Injected crash after checkpoint and decision completion before next model request");
+      }
+    };
+    try {
+      const before = durableModelRequests;
+      const checkpointRun = await chat({ mode: "agent", content: "Checkpoint crash fixture" });
+      assert.equal((await finished(checkpointRun.runId)).status, "failed");
+      assert.equal(checkpointCrashInjected, true);
+      assert.equal((await sql`SELECT id FROM agent_run_decisions WHERE run_id=${checkpointRun.runId} AND status='pending'`).length, 0);
+      const [saved] = await sql`SELECT encrypted_state FROM agent_checkpoints WHERE run_id=${checkpointRun.runId} ORDER BY version DESC LIMIT 1`;
+      assert.equal(JSON.parse(decryptSecret(saved!.encrypted_state)).outputRevisionIds.length, 1);
+      await json(`/api/coding-runs/${checkpointRun.runId}/resume`, {});
+      const recovered = await finished(checkpointRun.runId);
+      assert.equal(recovered.status, "completed");
+      assert.equal(durableModelRequests, before + 2);
+      assert.equal(Number(recovered.total_tokens), 175);
+      const revisions = await sql`SELECT r.id FROM chat_artifacts a JOIN chat_artifact_revisions r ON r.artifact_id=a.id
+        WHERE a.organization_id=${org!.id} AND a.user_id=${user!.id} AND a.name='checkpoint-fixture.txt'`;
+      assert.equal(revisions.length, 1);
+      assert.ok((await view(checkpointRun.conversationId)).messages.at(-1).artifacts?.some((a: any) => a.revisionId === revisions[0]!.id), "A completed decision must retain its output through checkpoint-only recovery");
+    } finally { PostgresRunDecisionStore.prototype.complete = complete; }
+    // Exercise the actual API/approval service and both continuation paths, without Daytona calls.
+    const { CodingToolRuntime } = await import("./coding/tools");
+    const originalRun = CodingToolRuntime.prototype.run;
+    const originalApproved = CodingToolRuntime.prototype.runApproved;
+    const originalRestore = CodingToolRuntime.prototype.restoreWorkspace;
+    let approvalDispatches = 0;
+    CodingToolRuntime.prototype.run = async (name) => {
+      if (name === "workspace_create") return JSON.stringify({ok:true,data:{id:"http-fixture-workspace"}});
+      if (name === "command_run") return JSON.stringify({ok:false,error:{code:"approval_required",message:"Review fixture command."},data:{workspaceId:"http-fixture-workspace"}});
+      throw new Error("Unexpected coding call in HTTP approval fixture");
+    };
+    CodingToolRuntime.prototype.runApproved = async () => {approvalDispatches++;return JSON.stringify({ok:true,stdout:"Fixture command completed.",exitCode:0});};
+    CodingToolRuntime.prototype.restoreWorkspace = async (_ctx,id) => id === "http-fixture-workspace";
+    process.env.DAYTONA_API_KEY="http-fixture-no-real-key";
+    process.env.DAYTONA_API_URL="http://127.0.0.1:9";
+    await sql`UPDATE agents SET model_config=${sql.json({...config,codingTools:true})} WHERE id=${agent!.id}`;
+    try {
+      for (const persistent of [false,true]) {
+        agentRuntimeConfig.enabled=persistent;
+        const proposed = await chat({mode:"agent",content:`Approval publication HTTP ${persistent ? "persistent" : "inline"}`});
+        const conversationId=proposed.conversationId ?? proposed.conversation.id;
+        const runId=proposed.runId ?? proposed.codingRunId;
+        for(let i=0;i<200;i++) {
+          if((await json(`/api/coding-runs/${runId}`)).status === "waiting" && (await sql`SELECT lease_owner FROM coding_runs WHERE id=${runId}`)[0]!.lease_owner === null)break;
+          await Bun.sleep(50);
+        }
+        const {approvals}=await json(`/api/conversations/${conversationId}/shell-approvals`);
+        assert.equal(approvals.length,1);
+        const approval=approvals[0];
+        await sql.unsafe(`CREATE FUNCTION fixture_http_publication_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.content='Perintah selesai. Lihat hasilnya di terminal.' THEN RAISE EXCEPTION 'Injected HTTP publication failure'; END IF;
+          RETURN NEW; END $$`);
+        await sql.unsafe(`CREATE TRIGGER fixture_http_publication_failure BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION fixture_http_publication_failure()`);
+        const before=approvalDispatches;
+        assert.equal((await request(`/api/shell-approvals/${approval.id}/decide`,{decision:"approved"})).status,500);
+        assert.equal(approvalDispatches,before+1);
+        assert.equal((await sql`SELECT finalized_at FROM coding_approval_results WHERE approval_id=${approval.id}`)[0]!.finalized_at,null);
+        await sql`UPDATE coding_runs SET status='paused' WHERE id=${runId}`;
+        assert.equal((await json(`/api/coding-runs/${runId}`)).canResume,false,"Unpublished approval results must not expose a generic resume action");
+        assert.equal((await request(`/api/coding-runs/${runId}/resume`,{})).status,409);
+        await sql`UPDATE coding_runs SET status='waiting' WHERE id=${runId}`;
+        await sql.unsafe(`DROP TRIGGER fixture_http_publication_failure ON messages`);
+        await sql.unsafe(`DROP FUNCTION fixture_http_publication_failure()`);
+        await Promise.all([json(`/api/conversations/${conversationId}/shell-approvals`),json(`/api/conversations/${conversationId}/shell-approvals`)]);
+        for(let i=0;i<200;i++) {
+          const [state]=await sql`SELECT status,lease_owner FROM coding_runs WHERE id=${runId}`;
+          if(state!.status === "completed" && state!.lease_owner === null)break;
+          await Bun.sleep(50);
+        }
+        assert.equal((await json(`/api/coding-runs/${runId}`)).status,"completed");
+        assert.equal((await view(conversationId)).messages.at(-1).content,"Approval HTTP recovery complete.");
+        assert.equal(approvalDispatches,before+1,"Recovering a definitive result must not run the approved command twice");
+        assert.equal((await request(`/api/shell-approvals/${approval.id}/decide`,{decision:"approved"})).status,409);
+        assert.equal((await sql`SELECT seq FROM coding_run_events WHERE run_id=${runId} AND kind='command.exit'`).length,1);
+        assert.equal((await sql`SELECT id FROM messages WHERE conversation_id=${conversationId} AND content='Perintah selesai. Lihat hasilnya di terminal.'`).length,1);
+      }
+    } finally {
+      CodingToolRuntime.prototype.run=originalRun;
+      CodingToolRuntime.prototype.runApproved=originalApproved;
+      CodingToolRuntime.prototype.restoreWorkspace=originalRestore;
+      process.env.DAYTONA_API_KEY="";
+      await sql`UPDATE agents SET model_config=${sql.json(config)} WHERE id=${agent!.id}`;
+    }
+  }
+  console.log("Chat HTTP smoke passed (including worker 503 retry and terminal 403)");
 } finally {
   globalThis.fetch = originalFetch;
   await close?.();

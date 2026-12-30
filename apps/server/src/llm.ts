@@ -16,6 +16,9 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 export interface LLMResult {
+  /** Internal recovery metadata; never forwarded as provider request settings. */
+  decisionId?: string;
+  replayed?: boolean;
   content: string;
   /** Reasoning text, only when the provider sends it (never inferred). */
   reasoning?: string;
@@ -31,21 +34,32 @@ export interface LLMResult {
 }
 export type ReasoningEffort = "auto" | "none" | "low" | "medium" | "high" | "max";
 
-export function supportedReasoningEfforts(provider: string, model: string, baseUrl?: string): ReasoningEffort[] {
+export function supportedReasoningEfforts(
+  provider: string,
+  model: string,
+  baseUrl?: string,
+): ReasoningEffort[] {
   const endpoint = baseUrl?.replace(/\/+$/, "");
   const openAI = provider === "openai" || provider === "custom";
-  if (openAI && endpoint?.startsWith("https://api.cloudflare.com/client/v4/accounts/") && /^@cf\/deepseek-ai\/deepseek-v4/.test(model)) {
+  if (
+    openAI &&
+    endpoint?.startsWith("https://api.cloudflare.com/client/v4/accounts/") &&
+    /^@cf\/deepseek-ai\/deepseek-v4/.test(model)
+  ) {
     return ["auto", "none", "low", "high", "max"];
   }
   if (!openAI || (endpoint && endpoint !== "https://api.openai.com/v1")) return ["auto"];
-  const compatible = /^(?:gpt-5(?:-mini|-nano|\.[124](?:-mini|-nano)?|\.5)?|o3(?:-mini)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?$/;
+  const compatible =
+    /^(?:gpt-5(?:-mini|-nano|\.[124](?:-mini|-nano)?|\.5)?|o3(?:-mini)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?$/;
   return compatible.test(model) ? ["auto", "low", "medium", "high"] : ["auto"];
 }
 
 const officialOpenAI = (provider: string, baseUrl?: string) => {
   const endpoint = baseUrl?.replace(/\/+$/, "");
-  return (provider === "openai" || provider === "custom") &&
-    (!endpoint || endpoint === "https://api.openai.com/v1");
+  return (
+    (provider === "openai" || provider === "custom") &&
+    (!endpoint || endpoint === "https://api.openai.com/v1")
+  );
 };
 
 const CONTEXT_WINDOWS: [RegExp, number][] = [
@@ -56,7 +70,11 @@ const CONTEXT_WINDOWS: [RegExp, number][] = [
 ];
 
 /** Published window of a model on the official OpenAI API. Unknown models return undefined. */
-export function contextWindowFor(provider: string, model: string, baseUrl?: string): number | undefined {
+export function contextWindowFor(
+  provider: string,
+  model: string,
+  baseUrl?: string,
+): number | undefined {
   if (!officialOpenAI(provider, baseUrl)) return undefined;
   const id = model.replace(/-\d{4}-\d{2}-\d{2}$/, "");
   return CONTEXT_WINDOWS.find(([pattern]) => pattern.test(id))?.[1];
@@ -118,9 +136,13 @@ class OpenAIProvider implements LLMProvider {
         ...(options?.onText ? { stream: true } : {}),
         // Only the official API is known to accept this; it adds token usage to the stream.
         ...(options?.onText && officialOpenAI("openai", baseUrl)
-          ? { stream_options: { include_usage: true } } : {}),
-        ...(effort && effort !== "auto" && supportedReasoningEfforts("openai", model, baseUrl).includes(effort)
-          ? { reasoning_effort: effort } : {}),
+          ? { stream_options: { include_usage: true } }
+          : {}),
+        ...(effort &&
+        effort !== "auto" &&
+        supportedReasoningEfforts("openai", model, baseUrl).includes(effort)
+          ? { reasoning_effort: effort }
+          : {}),
         messages: messages.map((m) => ({
           role: m.role,
           content: m.content,
@@ -146,27 +168,38 @@ class OpenAIProvider implements LLMProvider {
     });
     if (!res.ok) {
       const error = await res.text();
-      if (options?.onText && [400, 422, 501].includes(res.status) &&
-        /(?:stream(?:ing)?.{0,40}(?:unsupported|not supported|not available)|(?:unsupported|does not support).{0,40}stream)/i.test(error)) {
-        return this.chat(messages, tools, apiKey, model, baseUrl, { signal: options.signal, reasoningEffort: options.reasoningEffort });
+      if (
+        options?.onText &&
+        [400, 422, 501].includes(res.status) &&
+        /(?:stream(?:ing)?.{0,40}(?:unsupported|not supported|not available)|(?:unsupported|does not support).{0,40}stream)/i.test(
+          error,
+        )
+      ) {
+        return this.chat(messages, tools, apiKey, model, baseUrl, {
+          signal: options.signal,
+          reasoningEffort: options.reasoningEffort,
+        });
       }
       throw new Error(`Provider error ${res.status}: ${error}`);
     }
-    if (options?.onText && res.body && res.headers.get("content-type")?.includes("text/event-stream")) {
+    if (
+      options?.onText &&
+      res.body &&
+      res.headers.get("content-type")?.includes("text/event-stream")
+    ) {
       return readChatStream(res.body, options.onText, options.onReasoning);
     }
     const data: any = await res.json();
     const choice = data.choices?.[0] ?? {};
     const msg = choice.message ?? {};
+    if (msg.content != null && typeof msg.content !== "string") {
+      throw new Error("Respons provider memiliki content yang tidak valid.");
+    }
     const reasoning = reasoningText(msg);
     return {
       content: msg.content ?? "",
       ...(reasoning ? { reasoning } : {}),
-      toolCalls: (msg.tool_calls ?? []).map((tc: any) => ({
-        id: tc.id,
-        name: tc.function.name,
-        arguments: parseToolArguments(tc.function.arguments),
-      })),
+      toolCalls: parseToolCalls(msg.tool_calls),
       finishReason: choice.finish_reason ?? null,
       usage: readUsage(data.usage),
     };
@@ -189,14 +222,22 @@ async function readChatStream(
   let doneMarker = false;
 
   const receive = async (event: string) => {
-    const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).replace(/^ /, ""))
+      .join("\n");
     if (!data) return;
     if (data === "[DONE]") {
       doneMarker = true;
       return;
     }
-    const chunk = JSON.parse(data);
+    let chunk: any;
+    try {
+      chunk = JSON.parse(data);
+    } catch {
+      throw new Error("Provider mengirim event stream JSON yang tidak valid.");
+    }
     if (chunk.error) throw new Error("Provider menghentikan stream jawaban.");
     if (chunk.usage) usage = readUsage(chunk.usage);
     const choice = chunk.choices?.find((item: { index?: number }) => (item.index ?? 0) === 0);
@@ -213,7 +254,8 @@ async function readChatStream(
       await onText(delta.content);
     }
     for (const call of delta?.tool_calls ?? []) {
-      if (!Number.isInteger(call.index) || call.index < 0) throw new Error("Indeks tool pada stream tidak valid.");
+      if (!Number.isInteger(call.index) || call.index < 0)
+        throw new Error("Indeks tool pada stream tidak valid.");
       const tool = tools.get(call.index) ?? { id: "", name: "", arguments: "" };
       tool.id ||= call.id ?? "";
       tool.name += call.function?.name ?? "";
@@ -245,14 +287,18 @@ async function readChatStream(
 
   if (!doneMarker && !finishReason) throw new Error("Stream jawaban berakhir sebelum selesai.");
   const thought = reasoning ? { reasoning } : {};
-  if (finishReason === "content_filter") return { content, ...thought, toolCalls: [], finishReason, usage };
+  if (finishReason === "content_filter")
+    return { content, ...thought, toolCalls: [], finishReason, usage };
   if (finishReason === "length") return { content, ...thought, toolCalls: [], finishReason, usage };
-  const toolCalls = [...tools.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
-    if (!call.id || !call.name) throw new Error("Panggilan tool pada stream tidak lengkap.");
-    const args = JSON.parse(call.arguments || "{}");
-    if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Argumen tool pada stream tidak valid.");
-    return { id: call.id, name: call.name, arguments: args };
-  });
+  const toolCalls = [...tools.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, call]) => {
+      if (!call.id || !call.name) throw new Error("Panggilan tool pada stream tidak lengkap.");
+      const args = JSON.parse(call.arguments || "{}");
+      if (!args || typeof args !== "object" || Array.isArray(args))
+        throw new Error("Argumen tool pada stream tidak valid.");
+      return { id: call.id, name: call.name, arguments: args };
+    });
   return { content, ...thought, toolCalls, finishReason, usage };
 }
 function parseToolArguments(value: string): Record<string, unknown> {
@@ -261,6 +307,26 @@ function parseToolArguments(value: string): Record<string, unknown> {
     throw new Error("Argumen tool dari provider tidak valid.");
   }
   return parsed as Record<string, unknown>;
+}
+
+function parseToolCalls(value: unknown): ToolCall[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error("Panggilan tool dari provider tidak valid.");
+  return value.map((tc: any) => {
+    if (
+      typeof tc?.id !== "string" ||
+      !tc.id ||
+      typeof tc.function?.name !== "string" ||
+      !tc.function.name
+    ) {
+      throw new Error("Panggilan tool dari provider tidak lengkap.");
+    }
+    return {
+      id: tc.id,
+      name: tc.function.name,
+      arguments: parseToolArguments(tc.function.arguments),
+    };
+  });
 }
 
 export class ProviderRegistry {

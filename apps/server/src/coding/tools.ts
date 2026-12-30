@@ -275,6 +275,21 @@ export class CodingToolRuntime {
     return this.entries.has(this.key(ctx));
   }
 
+  /** Rehydrate an authorized stored workspace without creating or executing anything. */
+  async restoreWorkspace(ctx: CodingContext, workspaceId: string): Promise<boolean> {
+    const key = this.key(ctx);
+    const current = this.entries.get(key);
+    if (current) return current.orgId === ctx.orgId && current.ws.id === workspaceId;
+    if (!this.attacher) return false;
+    try {
+      const ws = await this.attacher(ctx, workspaceId);
+      if (ws.id !== workspaceId) return false;
+      this.entries.set(key, { ws, orgId: ctx.orgId, createdAt: Date.now(), stopped: false,
+        commands: 0, toolCalls: 0, controller: new AbortController() });
+      return true;
+    } catch { return false; }
+  }
+
   async readWorkspace(name: string, args: unknown, ctx: CodingContext, signal?: AbortSignal): Promise<string> {
     if (!new Set(["file_list", "file_read", "file_search", "git_status", "git_diff"]).has(name)) {
       return JSON.stringify(toolError("invalid_input", "Tool ini tidak tersedia di mode Plan."));

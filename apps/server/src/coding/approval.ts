@@ -1,186 +1,343 @@
 import { getOwnedAgent } from "../auth";
-import { summarizeToolOutput } from "./agent-run";
-import { publishSourceArtifacts } from "../artifact-tools";
-import { type ChatMode, linkMessageArtifacts } from "../artifacts";
+import { loadArtifactReferences } from "../artifacts";
+import { resumeRun, renewLease, finishRun } from "../agent-runtime/queue";
+import { randomUUID } from "node:crypto";
 import { agentRuntimeConfig } from "../agent-runtime/config";
-import type { AgentCheckpointState } from "../agent-runtime/types";
-import { decryptSecret, encryptSecret } from "../crypto";
+import { inlineAgentWorker } from "../agent-runtime/inline";
+import { ambiguousMutationResult } from "../agent-runtime/decisions";
 import { sql, withTenant } from "../db";
 import { chatWithAgent, type ChatContinuation } from "../engine";
-import type { ReasoningEffort } from "../llm";
+import { decryptSecret } from "../crypto";
 import type { Contents, describeChanges } from "./changes";
 import { schedulePreview } from "./chat-preview";
-import { publish, saveChanges, terminal } from "./live";
+import { terminal } from "./live";
 import { getCodingRuntime } from "./runtime";
-import { sanitizeOutput } from "./workspace";
+import { isManagedApproval, managedApproval } from "./approval-scope";
+import { runApprovedShellCommand, validateShellCommand } from "../shell-tool";
+import {
+  approvalSnapshot,
+  finalizeApprovalResult,
+  recoverApprovalResults,
+  saveApprovalResult,
+} from "./approval-results";
+import type { ProjectScope } from "./projects";
+import {
+  approvalExecutionLease,
+  assertApprovalExecution,
+  markApprovalExecutionUncertain,
+  recoverExpiredApprovalExecutions,
+  renewApprovalExecution,
+  resetApprovalAfterConflict,
+  uncertainApprovalMessage,
+} from "./approval-execution";
 
 const active = new Map<string, AbortController>();
-export function stopApproval(id: string) {
-  active.get(id)?.abort();
+export async function stopApproval(id: string, scope: { orgId: string; userId: string }) {
+  const changed = await withTenant(scope.orgId, scope.userId, async (db) => {
+    const [row] =
+      await db`UPDATE shell_approvals SET execution_stop_requested_at=COALESCE(execution_stop_requested_at,now())
+      WHERE id=${id} AND organization_id=${scope.orgId} AND user_id=${scope.userId} AND ${managedApproval(db)} AND status='approved' RETURNING id`;
+    return Boolean(row);
+  });
+  if (changed) active.get(id)?.abort("approval_stop");
+  return changed;
 }
 
 export async function decideCoding(a: any, approve: boolean) {
+  if (!isManagedApproval(a)) return "Jenis persetujuan tidak didukung pada run ini.";
   const scope = {
     orgId: a.organization_id,
     userId: a.user_id,
     conversationId: a.conversation_id,
     runId: a.run_id,
   };
-  const ctx = { ...scope, agentId: a.agent_id };
-  const [claimed] =
-    await sql`UPDATE shell_approvals SET status=${approve ? "approved" : "rejected"},decided_at=now()
-    WHERE id=${a.id} AND base_version IS NOT DISTINCT FROM ${a.base_version} AND status='pending' AND expires_at>now() AND NOT EXISTS(
-      SELECT 1 FROM coding_runs WHERE id=${a.run_id} AND status IN ('running','cancelled')
-    ) RETURNING id`;
+  const executionOwner = approve ? randomUUID() : null;
+  const executionLeaseMs = Math.max(5_000, agentRuntimeConfig.leaseMs);
+  const claimed = await withTenant(scope.orgId, scope.userId, async (db) => {
+    await db`SELECT pg_advisory_xact_lock(hashtextextended(${scope.conversationId},0))`;
+    const [conversation] = await db`SELECT id FROM conversations WHERE id=${scope.conversationId}
+      AND organization_id=${scope.orgId} AND user_id=${scope.userId} FOR UPDATE`;
+    if (!conversation) return undefined;
+    const [authorized] = await db`SELECT a.id FROM agents a JOIN organization_members m
+      ON m.organization_id=a.organization_id AND m.user_id=${scope.userId}
+      WHERE a.id=${a.agent_id} AND a.organization_id=${scope.orgId} AND a.owner_user_id=${scope.userId}
+        AND (${a.kind === "shell"} OR a.model_config->'codingTools'='true'::jsonb) FOR SHARE OF a`;
+    if (approve && !authorized) return undefined;
+    if (a.run_id) {
+      const [run] = await db`SELECT id FROM coding_runs WHERE id=${a.run_id}
+        AND organization_id=${scope.orgId} AND user_id=${scope.userId} AND conversation_id=${scope.conversationId}
+        AND agent_id=${a.agent_id} AND status='waiting'
+        AND lease_owner IS NULL AND stop_requested_at IS NULL FOR UPDATE`;
+      if (!run) return undefined;
+    }
+    const [row] =
+      await db`UPDATE shell_approvals SET status=${approve ? "approved" : "rejected"},decided_at=now(),execution_uncertain=${approve},
+        execution_owner=${executionOwner},execution_version=execution_version+1,execution_stop_requested_at=NULL,
+        execution_expires_at=CASE WHEN ${approve} THEN clock_timestamp()+${executionLeaseMs} * interval '1 millisecond' ELSE NULL END
+    WHERE id=${a.id} AND organization_id=${a.organization_id} AND user_id=${a.user_id}
+      AND conversation_id=${scope.conversationId} AND agent_id=${a.agent_id} AND ${managedApproval(db)} AND kind=${a.kind}
+      AND command=${a.command} AND cwd=${a.cwd}
+      AND tool_call_id IS NOT DISTINCT FROM ${a.tool_call_id ?? null}
+      AND run_id IS NOT DISTINCT FROM ${a.run_id ?? null}::uuid AND workspace_id IS NOT DISTINCT FROM ${a.workspace_id ?? null}::text
+      AND tool_name=${a.tool_name} AND tool_args=${db.json(JSON.parse(JSON.stringify(a.tool_args)))}
+      AND base_version IS NOT DISTINCT FROM ${a.base_version} AND status='pending' AND execution_uncertain=false AND expires_at>clock_timestamp() RETURNING *`;
+    if (row && !approve) await saveApprovalResult(db, row, approvalSnapshot(row, null));
+    return row;
+  });
   if (!claimed) return "Persetujuan sedang diproses atau sudah diputuskan.";
-  const [turn] = a.run_id ? await sql<{ chat_mode: ChatMode | null; reasoning_effort: ReasoningEffort | null }[]>`
-    SELECT m.chat_mode,m.reasoning_effort FROM coding_runs r
-    JOIN messages m ON m.id=r.assistant_message_id WHERE r.id=${a.run_id}` : [];
-  const outputs = new Map<string, string>();
-  let executed: ReturnType<typeof summarizeToolOutput> = {};
+  a = claimed;
+  const ctx = { ...scope, agentId: a.agent_id };
   if (approve) {
-    const log = terminal(scope, a.tool_call_id ?? a.id);
+    const lease = approvalExecutionLease(a);
+    const log = terminal({ ...scope, approvalExecution: lease }, a.tool_call_id ?? a.id);
     const controller = new AbortController();
     active.set(a.id, controller);
-    let patch: ReturnType<typeof describeChanges> | undefined;
-    let appliedFiles: Contents[] = [];
-    let stale=false;
-    let result:import('./types').ToolExecutionResult;
+    let renewing = false;
+    const heartbeat = setInterval(
+      async () => {
+        if (renewing) return;
+        renewing = true;
+        try {
+          if (!(await renewApprovalExecution(lease, executionLeaseMs).catch(() => false)))
+            controller.abort("approval_lease_lost");
+        } finally {
+          renewing = false;
+        }
+      },
+      Math.max(250, Math.min(agentRuntimeConfig.heartbeatMs, Math.floor(executionLeaseMs / 3))),
+    );
+    heartbeat.unref?.();
+    let definitive = false;
     try {
-      result = JSON.parse(
-        await getCodingRuntime().runApproved(
-          a.tool_name,
-          a.tool_args,
-          {
-            ...ctx,
-            live: {
-              log: log.chunk,
-              baseVersion: a.base_version,
-              patchResult: (value, conflict) => {
-                stale=Boolean(conflict);
-                patch = value;
+      let patch: ReturnType<typeof describeChanges> | undefined;
+      let appliedFiles: Contents[] = [];
+      let stale = false;
+      let result: import("./types").ToolExecutionResult;
+      try {
+        await assertApprovalExecution(lease);
+        controller.signal.throwIfAborted();
+        let parsed: unknown;
+        if (a.kind === "shell") {
+          const validated = validateShellCommand(a.tool_args?.command);
+          if (!validated.ok || validated.command !== a.command) {
+            parsed = {
+              ok: false,
+              error: {
+                code: "command_denied",
+                message: "Perintah tidak cocok dengan persetujuan yang ditinjau.",
               },
-              appliedFiles: (files) => { appliedFiles = files; },
-            },
+            };
+          } else {
+            parsed = await runApprovedShellCommand(a.command, {
+              cwd: a.cwd,
+              signal: controller.signal,
+            });
+          }
+        } else
+          parsed = JSON.parse(
+            await getCodingRuntime().runApproved(
+              a.tool_name,
+              a.tool_args,
+              {
+                ...ctx,
+                live: {
+                  log: (kind, text) => {
+                    if (!controller.signal.aborted) log.chunk(kind, text);
+                  },
+                  baseVersion: a.base_version,
+                  patchResult: (value, conflict) => {
+                    stale = Boolean(conflict);
+                    patch = value;
+                  },
+                  appliedFiles: (files) => {
+                    appliedFiles = files;
+                  },
+                },
+              },
+              controller.signal,
+              a.workspace_id,
+            ),
+          );
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          !("ok" in parsed) ||
+          typeof parsed.ok !== "boolean"
+        ) {
+          throw new Error("Invalid approval execution result");
+        }
+        result = parsed as import("./types").ToolExecutionResult;
+        if (a.kind === "shell") {
+          if (result.stdout) log.chunk("stdout", result.stdout + "\n");
+          if (result.stderr) log.chunk("stderr", result.stderr + "\n");
+        }
+      } catch {
+        result = {
+          ok: false,
+          error: {
+            code: "backend_error",
+            message: "Hasil eksekusi persetujuan tidak dapat dipastikan.",
           },
-          controller.signal,
-          a.workspace_id,
-        ),
+        };
+      } finally {
+        await log.flush();
+      }
+      if (ambiguousMutationResult({ name: a.tool_name }, JSON.stringify(result))) {
+        await markApprovalExecutionUncertain(lease);
+        return uncertainApprovalMessage;
+      }
+      if (
+        patch &&
+        !result.ok &&
+        patch.version !== a.base_version &&
+        result.error?.code === "patch_conflict" &&
+        stale
+      ) {
+        if (!(await resetApprovalAfterConflict(lease, patch))) {
+          await markApprovalExecutionUncertain(lease);
+          return uncertainApprovalMessage;
+        }
+        return result.error.message;
+      }
+      const saved = await withTenant(scope.orgId, scope.userId, (db) =>
+        saveApprovalResult(db, a, approvalSnapshot(a, result, patch, appliedFiles)),
       );
-    } catch {
-      result = { ok: false, error: { code:"backend_error", message: "Eksekusi Daytona gagal." } };
+      definitive = true;
+      clearInterval(heartbeat);
+      await finalizeApprovalResult(scope, a.id);
+      if (
+        result.ok &&
+        a.tool_name === "apply_patch" &&
+        a.workspace_id &&
+        !saved.execution_stop_requested_at
+      )
+        schedulePreview(scope, a.workspace_id);
+    } catch (error) {
+      if (definitive) throw error;
+      await markApprovalExecutionUncertain(lease).catch(() => undefined);
+      return uncertainApprovalMessage;
     } finally {
-      active.delete(a.id);
-      await log.flush();
+      clearInterval(heartbeat);
+      if (active.get(a.id) === controller) active.delete(a.id);
     }
-    if (
-      patch &&
-      !result.ok &&
-      patch.version !== a.base_version &&
-      result.error?.code === "patch_conflict" &&
-      stale
-    ) {
-      await saveChanges(scope, patch.changes, a.id, "proposed");
-      await sql`UPDATE shell_approvals SET status='pending',decided_at=NULL,base_version=${patch.version} WHERE id=${a.id}`;
-      return result.error.message;
-    }
-    executed = summarizeToolOutput(JSON.stringify(result));
-    const output = sanitizeOutput(
-      result.stdout || JSON.stringify(result.data ?? result.error ?? {}),
-    ).text;
-    await sql`UPDATE shell_approvals SET status=${result.ok ? "executed" : "failed"},result=${output},
-      error=${result.ok ? null : sanitizeOutput(result.error?.message ?? output).text},executed_at=now() WHERE id=${a.id}`;
-    if (patch) await saveChanges(scope, patch.changes, a.id, "applied");
-    if (result.ok && turn?.chat_mode === "agent" && a.workspace_id) {
-      await publishSourceArtifacts(scope, `workspace:${a.workspace_id}`, appliedFiles, outputs);
-    }
-    if (result.exitCode != null)
-      await publish(scope, "command.exit", {
-        task: a.tool_call_id ?? a.id,
-        exitCode: result.exitCode,
-      });
-    if (result.ok && a.tool_name === "apply_patch" && a.workspace_id)
-      schedulePreview(scope, a.workspace_id);
+  } else {
+    await finalizeApprovalResult(scope, a.id);
   }
-  const [after] = await sql`SELECT * FROM shell_approvals WHERE id=${a.id}`;
-  if (!after) return;
-  const summary =
-    after.status === "executed"
-      ? a.tool_name === "apply_patch"
-        ? `Perubahan tersimpan. ${a.command}`
-        : a.tool_name === "command_run"
-          ? "Perintah selesai. Lihat hasilnya di terminal."
-          : "Operasi selesai."
-      : after.error || "Operasi ditolak.";
-  await withTenant(scope.orgId, scope.userId, async (db) => {
-    const [message] = await db<{ id: string }[]>`
-      INSERT INTO messages(conversation_id,role,content,source,chat_mode,reasoning_effort)
-      VALUES(${a.conversation_id},'assistant',${summary},'dashboard',${turn?.chat_mode ?? null},${turn?.reasoning_effort ?? null}) RETURNING id`;
-    await linkMessageArtifacts(db, scope, message.id, "output", [...outputs.values()]);
+  if (a.run_id) await continueReadyInlineApproval(scope, a.run_id);
+}
+
+/** A finalized inline handoff stays durable in its checkpoint until resume claims it. */
+export async function continueReadyInlineApproval(scope: ProjectScope, runId: string) {
+  const [ready] = await sql`SELECT lease_version,continuation FROM coding_runs WHERE id=${runId}
+    AND organization_id=${scope.orgId} AND user_id=${scope.userId} AND conversation_id=${scope.conversationId}
+    AND persistent=false AND status='paused' AND completion_reason='approval_ready'`;
+  if (!ready) return;
+  const resumed = await resumeRun({
+    organizationId: scope.orgId,
+    userId: scope.userId,
+    runId,
+    inlineLease: {
+      owner: `inline-approval-${randomUUID()}`,
+      milliseconds: agentRuntimeConfig.leaseMs,
+    },
   });
-  await sql`UPDATE conversations SET updated_at=now() WHERE id=${a.conversation_id}`;
-  if (!a.run_id) return;
-  const state = after.status === "executed" ? "done" : after.status;
-  await sql`UPDATE coding_runs SET events=events || ${sql.json([{ ...executed, type: "tool_finished", toolCallId: a.tool_call_id, toolName: a.tool_name, status: state, ...(after.error ? { error: after.error } : {}), at: new Date().toISOString() }])}::jsonb
-    WHERE id=${a.run_id}`;
-  const [run] = await sql`UPDATE coding_runs SET status=CASE
-    WHEN EXISTS(SELECT 1 FROM shell_approvals WHERE run_id=${a.run_id} AND status='failed') THEN 'failed'
-    WHEN EXISTS(SELECT 1 FROM shell_approvals WHERE run_id=${a.run_id} AND status IN ('rejected','expired')) THEN 'cancelled'
-    ELSE 'completed' END,completed_at=now(),updated_at=now()
-    WHERE id=${a.run_id} AND status='waiting' AND NOT EXISTS(
-      SELECT 1 FROM shell_approvals WHERE run_id=${a.run_id} AND status IN ('pending','approved')
-    ) RETURNING continuation,status`;
-  if (!run?.continuation) return;
-  const decisions =
-    await sql`SELECT tool_call_id,status,result,error FROM shell_approvals WHERE run_id=${a.run_id}`;
-  await sql`UPDATE coding_runs SET continuation=NULL WHERE id=${a.run_id}`;
-  await publish(scope, "run." + run.status);
-  if (decisions.some((d) => d.status !== "executed")) return;
-  const resume = JSON.parse(decryptSecret(run.continuation.encrypted)) as ChatContinuation;
-  if (resume.remaining <= 0) return;
-  for (const decision of decisions) {
-    const msg = [...resume.messages]
-      .reverse()
-      .find((m) => m.role === "tool" && m.toolCallId === decision.tool_call_id);
-    if (msg) msg.content = JSON.stringify({ ok: true, result: decision.result });
-  }
-  if (agentRuntimeConfig.enabled) {
-    const checkpoints = await sql<any[]>`
-      SELECT encrypted_state, project_revision
-      FROM agent_checkpoints
-      WHERE run_id=${a.run_id}
-      ORDER BY version DESC
-      LIMIT 1`;
-    if (!checkpoints[0]) return;
-    const checkpoint = JSON.parse(decryptSecret(checkpoints[0].encrypted_state)) as AgentCheckpointState;
-    checkpoint.messages = resume.messages;
-    await sql.begin(async (tx) => {
-      const runs = await tx<any[]>`
-        UPDATE coding_runs
-        SET status='queued', completed_at=NULL, completion_reason=NULL,
-            checkpoint_version=checkpoint_version + 1, updated_at=now()
-        WHERE id=${a.run_id}
-        RETURNING checkpoint_version, organization_id, user_id, conversation_id`;
-      if (!runs[0]) return;
-      await tx`
-        INSERT INTO agent_checkpoints (
-          organization_id, user_id, run_id, version, encrypted_state, project_revision
-        ) VALUES (
-          ${runs[0].organization_id}, ${runs[0].user_id}, ${a.run_id},
-          ${runs[0].checkpoint_version}, ${encryptSecret(JSON.stringify(checkpoint))},
-          ${checkpoints[0].project_revision}
-        )`;
-      await tx`
-        INSERT INTO coding_run_events (
-          conversation_id, organization_id, user_id, run_id, kind, payload
-        ) VALUES (
-          ${runs[0].conversation_id}, ${runs[0].organization_id}, ${runs[0].user_id},
-          ${a.run_id}, 'run.resumed', ${tx.json({ source: "approval" })}
-        )`;
-    });
+  if (!resumed || resumed.status !== "running") return;
+  if (!resumed.lease) return;
+  const lease = resumed.lease;
+  if (lease.runtime === "openai-agents") {
+    await inlineAgentWorker.runClaimed(lease);
     return;
   }
-  const agent = await getOwnedAgent(a.user_id, a.organization_id, a.agent_id);
-  if (agent?.model_config?.codingTools)
-    await chatWithAgent({ ...scope, agent, content: "", resume, source: "dashboard" });
+  const controller = new AbortController();
+  const heartbeat = setInterval(async () => {
+    if (!(await renewLease(lease, agentRuntimeConfig.leaseMs).catch(() => false)))
+      controller.abort("lease_lost");
+  }, agentRuntimeConfig.heartbeatMs);
+  heartbeat.unref?.();
+  try {
+    const agent = await getOwnedAgent(scope.userId, scope.orgId, resumed.agentId);
+    if (!agent) throw new Error("Agent tidak ditemukan.");
+    const previous = ready.continuation?.encrypted
+      ? (JSON.parse(decryptSecret(ready.continuation.encrypted)) as ChatContinuation)
+      : undefined;
+    await chatWithAgent({
+      ...scope,
+      agent,
+      content: "",
+      source: "dashboard",
+      existingRunId: runId,
+      skipUserMessage: true,
+      signal: controller.signal,
+      lease: { owner: lease.leaseOwner, version: lease.leaseVersion },
+      leaseManagedExternally: true,
+      references: await loadArtifactReferences(scope, resumed.state.referenceRevisionIds ?? []),
+      resume: {
+        messages: resumed.state.messages,
+        remaining: previous?.remaining ?? agentRuntimeConfig.progressIntervalRounds,
+        mode: resumed.state.mode,
+        model: resumed.state.model,
+        reasoningEffort: resumed.state.reasoningEffort,
+        documentBases: resumed.state.documentBases,
+        outputRevisionIds: resumed.state.outputRevisionIds,
+        workspaceId: resumed.state.workspaceId,
+        runtime: resumed.state.runtime ?? "legacy",
+      },
+    });
+  } catch {
+    // Preserve the owning checkpoint; never reset an uncertain tool or approval.
+  } finally {
+    clearInterval(heartbeat);
+    const [current] =
+      await sql`SELECT status,completion_reason,stop_requested_at FROM coding_runs WHERE id=${runId}
+      AND organization_id=${scope.orgId} AND user_id=${scope.userId}
+      AND conversation_id=${scope.conversationId}
+      AND lease_owner=${lease.leaseOwner} AND lease_version=${lease.leaseVersion}`;
+    if (current) {
+      const status = current.stop_requested_at
+        ? "cancelled"
+        : ["completed", "failed", "paused", "waiting", "waiting_input", "cancelled"].includes(
+              current.status,
+            )
+          ? current.status
+          : "paused";
+      await finishRun({
+        run: lease,
+        status,
+        reason: current.stop_requested_at
+          ? "user_stop"
+          : (current.completion_reason ?? "approval_resume_failed"),
+      });
+    }
+  }
+}
+
+/** Expired inline attempts cannot write again; a new process can safely recover their checkpoint. */
+export async function recoverExpiredInlineApprovals(scope: ProjectScope) {
+  await withTenant(scope.orgId, scope.userId, async (db) => {
+    await db`SELECT pg_advisory_xact_lock(hashtextextended(${scope.conversationId},0))`;
+    const rows = await db`UPDATE coding_runs SET
+      status=CASE WHEN status='running' THEN CASE WHEN stop_requested_at IS NULL THEN 'paused' ELSE 'cancelled' END ELSE status END,
+      completion_reason=CASE WHEN status='running' THEN CASE WHEN stop_requested_at IS NULL THEN 'approval_ready' ELSE 'user_stop' END ELSE completion_reason END,
+      lease_owner=NULL,lease_expires_at=NULL,lease_version=lease_version+1,updated_at=now()
+      WHERE organization_id=${scope.orgId} AND user_id=${scope.userId} AND conversation_id=${scope.conversationId}
+        AND persistent=false AND lease_owner LIKE 'inline-approval-%' AND lease_expires_at<clock_timestamp()
+      RETURNING id,status`;
+    for (const row of rows)
+      await db`INSERT INTO coding_run_events(conversation_id,organization_id,user_id,run_id,kind,payload)
+      VALUES(${scope.conversationId},${scope.orgId},${scope.userId},${row.id},${"run." + row.status},${db.json({ source: "expired_inline_approval" })})`;
+  });
+}
+
+export async function recoverConversationApprovals(scope: ProjectScope) {
+  await recoverExpiredApprovalExecutions(scope);
+  await recoverExpiredInlineApprovals(scope);
+  await recoverApprovalResults(scope);
+  const ready =
+    await sql`SELECT id FROM coding_runs WHERE organization_id=${scope.orgId} AND user_id=${scope.userId}
+    AND conversation_id=${scope.conversationId} AND persistent=false AND status='paused' AND completion_reason='approval_ready'`;
+  for (const run of ready)
+    void continueReadyInlineApproval(scope, run.id).catch(() =>
+      console.warn("Approval continuation recovery failed"),
+    );
 }
