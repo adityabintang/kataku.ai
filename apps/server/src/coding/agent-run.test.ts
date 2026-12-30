@@ -168,6 +168,92 @@ describe("coding agent loop", () => {
   });
 });
 
+describe("Plan research", () => {
+  const web = (id: number, name = "web_search"): LLMResult => ({
+    content: "",
+    toolCalls: [{ id: String(id), name, arguments: { query: String(id) } }],
+  });
+  const answer = { content: "Temuan yang tersedia.", toolCalls: [] };
+  const plan = {
+    mode: "plan" as const,
+    tools: [{ name: "web_search", description: "Search", parameters: {} }],
+    apiKey: "test",
+    model: "test",
+    maxRounds: 5,
+  };
+
+  test("executes round six and resets recovery after new sources", async () => {
+    const messages: LLMMessage[] = [];
+    const result = await runCodingAgentLoop({
+      ...plan, messages,
+      provider: provider([...Array.from({ length: 6 }, (_, i) => web(i)), answer]),
+      runTool: async ({ id }) => Number(id) % 3 === 2
+        ? `1. Source\nhttps://example.com/${id}`
+        : "Pencarian web gagal: HTTP 500.",
+    });
+    expect(result.rounds).toBe(6);
+    expect(result.content).toBe(answer.content);
+    expect(messages.some((m) => m.role === "system" && m.content.includes("sumber alternatif"))).toBe(true);
+  });
+
+  test("summarizes without tools after repeated research failures", async () => {
+    const outputs = [
+      "Pencarian web tidak mengembalikan hasil yang bisa dibaca.",
+      "computer_use membuka halaman, tetapi tidak menemukan teks yang bisa dibaca.",
+      "computer_use gagal membuka halaman: HTTP 404.",
+    ];
+    const turns = [web(1), web(2, "computer_use"), web(3, "computer_use"), answer];
+    const available: number[] = [];
+    let streamed = "";
+    const result = await runCodingAgentLoop({
+      ...plan, messages: [],
+      provider: { async chat(_, tools) { available.push(tools.length); return turns.shift()!; } },
+      runTool: async () => outputs.shift()!,
+      onModelText: async (text) => { streamed += text; },
+    });
+    expect(available).toEqual([1, 1, 1, 0]);
+    expect(result.stopReason).toBe("research_stalled");
+    expect(result.content).toContain("Hasil sementara");
+    expect(result.content).toContain("3 pencarian");
+    expect(result.content).toContain(answer.content);
+    expect(streamed).toBe(result.content);
+    expect(result.toolEvents.every((tool) => tool.status === "failed")).toBe(true);
+  });
+
+  test("does not execute unexpected summary tools or loop on provider failure", async () => {
+    for (const extra of [[], [web(4)]]) {
+      const result = await runCodingAgentLoop({
+        ...plan, messages: [], provider: provider([web(1), web(2), web(3), ...extra]),
+        runTool: async () => { throw new Error("timeout"); },
+      });
+      expect(result.stopReason).toBe("research_summary_unavailable");
+      expect(result.content).toContain("Belum ada sumber");
+      expect(result.toolEvents).toHaveLength(3);
+    }
+  });
+
+  test("cancellation takes priority over research recovery", async () => {
+    const controller = new AbortController();
+    const result = await runCodingAgentLoop({
+      ...plan, messages: [], signal: controller.signal, stallRecoveryLimit: 1,
+      provider: provider([web(1)]),
+      runTool: async () => { controller.abort(); return "Pencarian web gagal"; },
+    });
+    expect(result.status).toBe("cancelled");
+  });
+
+  test("still stops repeated non-research tools", async () => {
+    const result = await runCodingAgentLoop({
+      ...plan, messages: [], stallRepeatLimit: 2, stallRecoveryLimit: 0,
+      provider: provider([{ content: "", toolCalls: [call] }, { content: "", toolCalls: [call] }]),
+      runTool: async () => "ok",
+    });
+    expect(result.status).toBe("failed");
+    expect(result.stopReason).toBe("repeated_tools");
+    expect(result.rounds).toBe(1);
+  });
+});
+
 describe("coding run event detail", () => {
   test("describes the exact command and folder", () => {
     expect(describeToolCall("command_run", { command: "bun test", cwd: "apps/server" })).toBe(
@@ -205,4 +291,27 @@ describe("coding run event detail", () => {
       "super-secret-value",
     );
   });
+});
+
+test("clarification keeps bounded distinct options and one recommendation on the waiting event", async () => {
+  const question = "Simpan di mana?";
+  const name = "ask_clarification";
+  const options = [
+    { label: " Lokal ", description: "Di perangkat", recommended: true, extra: "ignored" },
+    { label: "Lokal" }, null, { label: "Akun", recommended: true }, { label: "Extra" },
+  ];
+  const events: unknown[] = [];
+  const result = await runCodingAgentLoop({
+    messages: [{ role: "user", content: "Buat aplikasi" }],
+    tools: [], apiKey: "test", model: "test", maxRounds: 2,
+    provider: provider([{ content: "", toolCalls: [{ id: "q", name, arguments: { question, options } }] }]),
+    clarificationToolName: name,
+    runTool: async () => JSON.stringify({ error: { code: "clarification_required", message: question } }),
+    onEvent: event => { if (event.type === "waiting_input") events.push(event.clarification); },
+  });
+  expect(result.status).toBe("waiting_input");
+  expect(events).toEqual([{ question, options: [
+    { label: "Lokal", description: "Di perangkat", recommended: true },
+    { label: "Akun", description: undefined, recommended: false },
+  ] }]);
 });

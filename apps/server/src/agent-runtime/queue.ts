@@ -328,10 +328,10 @@ export async function resumeRun(input: {
   userId: string;
   runId: string;
   instruction?: string;
-}): Promise<boolean> {
+}) {
   return withTenant(input.organizationId, input.userId, async (tx) => {
     const runs = await tx<any[]>`
-      SELECT id, conversation_id, checkpoint_version
+      SELECT id, conversation_id, agent_id, checkpoint_version, persistent, status
       FROM coding_runs
       WHERE id=${input.runId}
         AND organization_id=${input.organizationId}
@@ -339,36 +339,39 @@ export async function resumeRun(input: {
         AND status IN ('failed', 'paused', 'waiting_input')
         AND checkpoint_version > 0
       FOR UPDATE`;
-    if (!runs[0]) return false;
-    let messageId: string | null = null;
-    let checkpointVersion = Number(runs[0].checkpoint_version);
-    if (input.instruction?.trim()) {
+    const run = runs[0];
+    const instruction = input.instruction?.trim();
+    if (!run || (run.status === "waiting_input" && !instruction)) return false;
+    const [checkpoint] = await tx<any[]>`
+      SELECT encrypted_state, project_revision FROM agent_checkpoints
+      WHERE run_id=${input.runId} AND version=${run.checkpoint_version}`;
+    if (!checkpoint) return false;
+    const state = JSON.parse(decryptSecret(checkpoint.encrypted_state)) as AgentCheckpointState;
+    let message: { id: string } | undefined;
+    let checkpointVersion = Number(run.checkpoint_version);
+    if (instruction) {
       const messages = await tx<any[]>`
-        INSERT INTO messages (conversation_id, role, content, source)
-        VALUES (${runs[0].conversation_id}, 'user', ${input.instruction.trim()}, 'dashboard')
-        RETURNING id`;
-      messageId = messages[0].id;
-      const checkpoints = await tx<any[]>`
-        SELECT encrypted_state, project_revision
-        FROM agent_checkpoints
-        WHERE run_id=${input.runId}
-        ORDER BY version DESC
-        LIMIT 1`;
-      if (!checkpoints[0]) return false;
-      const state = JSON.parse(decryptSecret(checkpoints[0].encrypted_state)) as AgentCheckpointState;
-      state.messages.push({ role: "user", content: input.instruction.trim() });
+        INSERT INTO messages (conversation_id, role, content, source, chat_mode, reasoning_effort)
+        VALUES (${run.conversation_id}, 'user', ${instruction}, 'dashboard', ${state.mode ?? null}, ${state.reasoningEffort ?? null})
+        RETURNING *`;
+      message = messages[0];
+      state.messages.push({ role: "user", content: instruction });
       checkpointVersion++;
       await tx`
         INSERT INTO agent_checkpoints (
           organization_id, user_id, run_id, version, encrypted_state, project_revision
         ) VALUES (
           ${input.organizationId}, ${input.userId}, ${input.runId}, ${checkpointVersion},
-          ${encryptSecret(JSON.stringify(state))}, ${checkpoints[0].project_revision}
+          ${encryptSecret(JSON.stringify(state))}, ${checkpoint.project_revision}
         )`;
     }
+    // A clarification answer starts a new chat turn, even though the same run continues.
+    const messageId = message?.id ?? null;
     const updated = await tx<any[]>`
       UPDATE coding_runs
-      SET status='queued', retry_at=NULL, failure_code=NULL, error=NULL,
+      SET prompt_message_id=COALESCE(${messageId}::uuid, prompt_message_id),
+          assistant_message_id=CASE WHEN ${messageId}::uuid IS NULL THEN assistant_message_id ELSE NULL END,
+          status=CASE WHEN persistent THEN 'queued' ELSE 'running' END, retry_at=NULL, failure_code=NULL, error=NULL,
           completion_reason=NULL, completed_at=NULL, stop_requested_at=NULL,
           checkpoint_version=${checkpointVersion},
           lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
@@ -381,7 +384,10 @@ export async function resumeRun(input: {
         ${runs[0].conversation_id}, ${input.organizationId}, ${input.userId}, ${input.runId},
         'run.resumed', ${tx.json({ messageId })}
       )`;
-    return updated.length === 1;
+    if (!updated.length) throw new Error("Run tidak dapat dilanjutkan.");
+    return run.persistent
+      ? { status: "queued" as const, message }
+      : { status: "running" as const, message, state, agentId: run.agent_id, conversationId: run.conversation_id };
   });
 }
 

@@ -92,6 +92,33 @@ export type RunView = {
 
 export const ACTIVE_STATUSES = ["queued", "running", "retrying"];
 
+export function resumedRun(run: CodingRun, status: "queued" | "running", messageId?: string): CodingRun {
+  return {
+    ...run,
+    status,
+    canResume: false,
+    ...(messageId && { promptMessageId: messageId, assistantMessageId: null }),
+  };
+}
+
+// Older servers kept the clarification's assistant ID while the follow-up was running.
+export function linkResumedRuns(runs: CodingRun[], live: LiveEvent[], messages: { id: string; role: string }[]) {
+  return runs.map(run => {
+    if (!run.assistantMessageId || !ACTIVE_STATUSES.includes(run.status)) return run;
+    for (let i = live.length - 1; i >= 0; i--) {
+      const event = live[i];
+      if (event.runId !== run.id || event.kind !== "run.resumed" || !event.payload.messageId) continue;
+      const prompt = messages.findIndex(message => message.id === event.payload.messageId && message.role === "user");
+      const previous = messages.findIndex(message => message.id === run.assistantMessageId);
+      if (previous >= 0 && prompt > previous) {
+        return { ...run, promptMessageId: event.payload.messageId, assistantMessageId: null };
+      }
+      break;
+    }
+    return run;
+  });
+}
+
 /** Bookkeeping tools whose effect is shown by the plan, queue or the answer itself. */
 const HIDDEN_TOOLS = new Set(["update_plan", "update_todos", "ask_clarification"]);
 

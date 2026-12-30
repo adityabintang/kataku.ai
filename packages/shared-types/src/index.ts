@@ -169,7 +169,13 @@ export type Subagent = {
   durationMs?: number;
   sources?: SourceLink[];
 };
+export type Clarification = {
+  question: string;
+  options: { label: string; description?: string; recommended?: boolean }[];
+};
+
 export type RunEvent = {
+  clarification?: Clarification;
   type:
     | "started"
     | "tool_started"

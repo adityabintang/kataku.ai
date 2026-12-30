@@ -1,5 +1,5 @@
 import { describeChanges, type Change, type Contents } from "./changes";
-import { S3Client } from "bun";
+import { cleanupSourcePage, projectBucket, readManifest } from "./project-storage";
 import { zipSync, strToU8 } from "fflate";
 import { sql } from "../db";
 import { planPatch, sliceLines } from "./patch";
@@ -38,44 +38,11 @@ export type Project = {
 };
 export const BUILD_LEASE_SECONDS = 360;
 
-function projectBucket() {
-  const {
-    PROJECT_R2_ENDPOINT,
-    PROJECT_R2_BUCKET,
-    PROJECT_R2_ACCESS_KEY_ID,
-    PROJECT_R2_SECRET_ACCESS_KEY,
-  } = process.env;
-  if (
-    ![
-      PROJECT_R2_ENDPOINT,
-      PROJECT_R2_BUCKET,
-      PROJECT_R2_ACCESS_KEY_ID,
-      PROJECT_R2_SECRET_ACCESS_KEY,
-    ].some(Boolean)
-  )
-    return null;
-  if (
-    !PROJECT_R2_ENDPOINT ||
-    !PROJECT_R2_BUCKET ||
-    !PROJECT_R2_ACCESS_KEY_ID ||
-    !PROJECT_R2_SECRET_ACCESS_KEY
-  ) {
-    throw new Error("Konfigurasi penyimpanan R2 proyek belum lengkap.");
-  }
-  return new S3Client({
-    endpoint: PROJECT_R2_ENDPOINT,
-    bucket: PROJECT_R2_BUCKET,
-    accessKeyId: PROJECT_R2_ACCESS_KEY_ID,
-    secretAccessKey: PROJECT_R2_SECRET_ACCESS_KEY,
-    region: "auto",
-  });
-}
-
 async function storeSource(id: string, revision: number, files: Files) {
   const bucket = projectBucket();
   if (!bucket) return { files: sql.json(files), key: null };
   const key = `coding-projects/${id}/${revision}-${crypto.randomUUID()}.json`;
-  await bucket.write(key, JSON.stringify({ projectId: id, revision, files }), {
+  await bucket.client.write(key, JSON.stringify({ projectId: id, revision, files }), {
     type: "application/json",
   });
   return { files: null, key };
@@ -94,25 +61,17 @@ export async function sweepProjectSourceCleanup() {
       await tx`DELETE FROM coding_project_cleanup WHERE project_id=${job.project_id}`;
       return;
     }
-    const prefix = `coding-projects/${job.project_id}/`;
+    let complete: boolean;
     try {
-      const page = await bucket.list({ prefix, maxKeys: 25 });
-      for (const { key } of page.contents ?? []) {
-        if (!key.startsWith(prefix)) throw new Error("Unexpected project object prefix");
-        await bucket.delete(key);
-      }
-      if (!page.isTruncated) {
-        await tx`DELETE FROM coding_project_cleanup WHERE project_id=${job.project_id}`;
-      } else {
-        await tx`UPDATE coding_project_cleanup SET retry_at=now() WHERE project_id=${job.project_id}`;
-      }
-    } catch (error) {
+      complete = await cleanupSourcePage(bucket, job.project_id);
+    } catch {
       await tx`UPDATE coding_project_cleanup SET retry_at=now() + interval '1 minute' WHERE project_id=${job.project_id}`;
-      console.error(
-        "Project source cleanup failed",
-        job.project_id,
-        error instanceof Error ? error.name : "unknown",
-      );
+      return;
+    }
+    if (complete) {
+      await tx`DELETE FROM coding_project_cleanup WHERE project_id=${job.project_id}`;
+    } else {
+      await tx`UPDATE coding_project_cleanup SET retry_at=now() WHERE project_id=${job.project_id}`;
     }
   });
 }
@@ -124,7 +83,7 @@ export async function readSource(project: Project): Promise<Files> {
   if (!project.source_key.startsWith(`coding-projects/${project.id}/${project.revision}-`)) {
     throw new Error("Lokasi source proyek tidak sesuai.");
   }
-  const manifest = (await bucket.file(project.source_key).json()) as {
+  const manifest = (await readManifest(bucket, project.source_key)) as {
     projectId?: string;
     revision: number;
     files: Files;

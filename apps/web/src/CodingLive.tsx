@@ -30,6 +30,7 @@ export function currentLiveAnswer(events: LiveEvent[]) {
     if (event.runId !== runId) continue;
     if (event.kind === "answer.delta") text += event.payload.text ?? "";
     if (event.kind === "tool.started") return null;
+    if (event.kind === "run.resumed") return null;
     // Once a run ends, its stored message replaces the draft.
     if (event.kind.startsWith("run.")) return event.payload.messageId ? { runId, text, messageId: event.payload.messageId } : null;
   }

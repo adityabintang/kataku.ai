@@ -9,7 +9,7 @@ import { parseUserMessage, replaceUserText } from "./message-text";
 import { Artifact } from "./outputs";
 import { CopyButton, Markdown, Trace } from "./primitives";
 import { RunActivity, RunResults } from "./run";
-import { type Approval, buildRunView, type CodingRun } from "./run-view";
+import { type Approval, buildRunView, type CodingRun, linkResumedRuns } from "./run-view";
 import { Checkpoint, Marker, MessageBranch } from "./thread";
 
 export type ChatMessage = {
@@ -170,7 +170,7 @@ function UserMessage({
 
 export default function ChatThread(props: ThreadProps) {
   const { agent, messages, runs, approvals, live, busy } = props;
-  const transcript = groupTranscript(messages, runs, approvals);
+  const transcript = groupTranscript(messages, linkResumedRuns(runs, live, messages), approvals);
   const lastKey = transcript.turns.at(-1)?.key;
 
   const confirmation = (approval: Approval, showDiff: boolean) => (
@@ -193,6 +193,7 @@ export default function ChatThread(props: ThreadProps) {
     const view = buildRunView(executing ? { ...run, status: "running" } : run, live, approvals);
     const command = executing?.toolName === "command_run" ? executing.id : null;
     return {
+      waitingForModel: run.status === "running" && !view.items.length && !view.plan && !view.todos?.length && !own.length,
       activity: (
         <RunActivity
           run={run}
@@ -307,6 +308,7 @@ export default function ChatThread(props: ThreadProps) {
                     const parts = runParts(run, turn.approvals);
                     return (
                       <div key={run.id} className="ai-run">
+                        {parts.waitingForModel && !draft && <Trace title="Menunggu model…" shimmer />}
                         {parts.activity}
                         {parts.approvals}
                         {parts.results}

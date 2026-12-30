@@ -15,6 +15,7 @@ import {
   History,
   LogOut,
   MessageCircle,
+  PanelLeft,
   Paperclip,
   Pencil,
   Pin,
@@ -36,12 +37,13 @@ import Landing from "./Landing";
 import LogoMark from "./LogoMark";
 import ProjectPanel, { useCodingProject } from "./ProjectPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
+import { QuestionForm } from "./chat/QuestionForm";
 import ChatThread from "./chat/ChatThread";
 import { Context } from "./chat/agent-state";
 import { Attachment as AttachmentChip, ModelSelector, PromptInput } from "./chat/composer";
 import { FENCE } from "./chat/message-text";
 import { formatBytes } from "./chat/primitives";
-import { ACTIVE_STATUSES, type Approval, type CodingRun, latestUsage } from "./chat/run-view";
+import { ACTIVE_STATUSES, type Approval, type CodingRun, latestUsage, resumedRun } from "./chat/run-view";
 import { MessageScroller } from "./chat/thread";
 import "./chat/chat.css";
 import {
@@ -448,6 +450,8 @@ function Dashboard({
   const [githubOpen, setGithubOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const currentConversation = useRef(activeConvId);
+  useEffect(() => { currentConversation.current = activeConvId; }, [activeConvId]);
   const [draftMode, setDraftMode] = useState<ChatMode>("plan");
   const [conversationModes, setConversationModes] = useState<Record<string, ChatMode>>({});
   const [reasoning, setReasoning] = useState<ReasoningEffort>("auto");
@@ -465,7 +469,21 @@ function Dashboard({
     : draftMode;
   const [projectPanelOpen, setProjectPanelOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(248);
-  const [projectPanelWidth, setProjectPanelWidth] = useState(420);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const [layoutWidth, setLayoutWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setLayoutWidth(entry.contentRect.width));
+    observer.observe(layoutRef.current!);
+    return () => observer.disconnect();
+  }, []);
+  const railWidth = 56;
+  const handleWidth = 12;
+  const navigationWidth = railWidth + (sidebarOpen ? sidebarWidth + handleWidth : 0);
+  const projectMax = Math.max(320, layoutWidth - navigationWidth - handleWidth);
+  // Keep an explicitly maximized panel pinned when the navigation or window changes.
+  const [requestedWidth, setRequestedWidth] = useState<number | "max">(420);
+  const projectPanelWidth = requestedWidth === "max" ? projectMax : Math.min(requestedWidth, projectMax);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
@@ -520,12 +538,22 @@ function Dashboard({
   useEffect(()=>{
     if(autoPreview)setProjectPanelOpen(true);
   },[autoPreview]);
-  async function resumeRun(run: CodingRun) {
+  async function resumeRun(run: CodingRun, instruction?: string) {
+    setErr("");
     setRunActionId(run.id);
     try {
-      await api(`/api/coding-runs/${run.id}/resume`, { method: "POST", body: "{}" });
-      setCodingRuns((current) => current.map((item) => item.id === run.id ? { ...item, status: "queued", canResume: false } : item));
-      setActiveRuns((current) => [...current.filter((item) => item.id !== run.id), { ...run, status: "queued", canResume: false }]);
+      const result = await api(`/api/coding-runs/${run.id}/resume`, { method: "POST", body: JSON.stringify({ instruction }) });
+      const status = result.status === "running" ? "running" : "queued";
+      const message = result.message;
+      const resumed = resumedRun(run, status, message?.id);
+      setActiveRuns(current => [...current.filter(item => item.id !== run.id), resumed]);
+      if (currentConversation.current !== activeConvId) return;
+      if (message) {
+        setMsgs(current => current.some(item => item.id === message.id) ? current : [...current, message]);
+        setAnchorToken(token => token + 1);
+        setContinuation(null);
+      }
+      setCodingRuns(current => current.map(item => item.id === run.id ? resumed : item));
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -548,6 +576,7 @@ function Dashboard({
     }
   }
   const showProject = Boolean(project && projectPanelOpen && mobileTab === "chat");
+  const chatCovered = showProject && layoutWidth > 1100 && projectPanelWidth === projectMax;
   const dialogRef = useRef<HTMLElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -1181,6 +1210,9 @@ function Dashboard({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   });
+  const pendingQuestion = codingRuns.find(run => run.status === "waiting_input" && run.canResume &&
+    (!run.conversationId || run.conversationId === activeConvId));
+  const clarification = pendingQuestion?.events?.slice().reverse().find(event => event.type === "waiting_input")?.clarification;
   const hasRunningRun = codingRuns.some((run) => ACTIVE_STATUSES.includes(run.status));
   const busy = sending || hasRunningRun;
   const draft = !busy || (liveAnswer?.messageId && msgs.some((message) => message.id === liveAnswer.messageId))
@@ -1194,10 +1226,12 @@ function Dashboard({
       api(`/api/conversations/${activeConvId}/coding-runs`,{signal:controller.signal})
         .then(async (d) => {
           const runs = d.runs ?? [];
-          setCodingRuns(runs);
-          if (!runs.some((run: CodingRun) => ["queued", "running", "retrying"].includes(run.status))) {
-            applyView(await api(`/api/conversations/${activeConvId}/messages`,{signal:controller.signal}));
+          // Fetch the reply before ending polling, since cleanup aborts outstanding requests.
+          if (!runs.some((run: CodingRun) => ACTIVE_STATUSES.includes(run.status))) {
+            const view = await api(`/api/conversations/${activeConvId}/messages`, { signal: controller.signal });
+            if (!controller.signal.aborted) applyView(view);
           }
+          if (!controller.signal.aborted) setCodingRuns(runs);
         })
         .catch(() => {});
       api(`/api/conversations/${activeConvId}/shell-approvals`,{signal:controller.signal})
@@ -1284,14 +1318,29 @@ function Dashboard({
   return (
     <div
       className="layout"
+      ref={layoutRef}
+      data-sidebar-closed={!sidebarOpen || undefined}
       data-mobile-tab={mobileTab}
       data-project-open={showProject || undefined}
       style={{
+        "--rail-width": `${railWidth}px`,
+        "--handle-width": `${handleWidth}px`,
         "--sidebar-width": `${sidebarWidth}px`,
         "--project-panel-width": `${projectPanelWidth}px`,
       } as React.CSSProperties}
     >
       <div className="rail" aria-label="Agent">
+        <button
+          type="button"
+          className="icon-button sidebar-trigger"
+          aria-controls="workspace-sidebar"
+          aria-expanded={sidebarOpen}
+          aria-label={sidebarOpen ? "Tutup sidebar" : "Buka sidebar"}
+          title={sidebarOpen ? "Tutup sidebar" : "Buka sidebar"}
+          onClick={() => setSidebarOpen(open => !open)}
+        >
+          <PanelLeft size={20} aria-hidden="true" />
+        </button>
         <span className="rail-logo" aria-hidden="true">
           <LogoMark focusable="false" />
         </span>
@@ -1324,7 +1373,7 @@ function Dashboard({
           {initials(user.name ?? user.email ?? "Kamu")}
         </span>
       </div>
-      <aside className="sidebar" aria-label="Agent dan organisasi">
+      <aside id="workspace-sidebar" className="sidebar" aria-label="Agent dan organisasi">
         <div className="workspace-head">
           <div className="workspace-texts">
             <strong>{currentOrg ? currentOrg.name : "Organisasi Saya"}</strong>
@@ -1700,6 +1749,7 @@ function Dashboard({
 
       <main
         className="chat"
+        inert={chatCovered}
         data-empty={msgs.length === 0 ? "true" : undefined}
         data-dragging={dragging ? "true" : undefined}
         {...dragHandlers}
@@ -1867,6 +1917,15 @@ function Dashboard({
           {previewEvent?.payload.message&&<p role="alert">{previewEvent.payload.message}</p>}
         </MessageScroller>
         <div className="composer-wrap">
+          {pendingQuestion && (
+            <QuestionForm
+              key={pendingQuestion.id}
+              question={clarification?.question ?? msgs.find(m => m.id === pendingQuestion.assistantMessageId)?.content ?? "Apa yang perlu saya ketahui untuk melanjutkan?"}
+              options={clarification?.options ?? []}
+              busy={runActionId !== null}
+              answer={text => void resumeRun(pendingQuestion, text)}
+            />
+          )}
           <div className="composer-anchor">
             {menuOpen && agent && (
               <div className="tools-menu" role="menu" aria-label="Tambah ke pesan" ref={menuRef}>
@@ -2015,13 +2074,13 @@ function Dashboard({
                   openArtifact("picker", textareaRef.current);
                 } else setInput(value);
               }}
-              onSubmit={() => void send()}
+              onSubmit={() => { if (!pendingQuestion) void send(); }}
               onPasteFiles={agent ? (files) => void addFiles(files) : undefined}
-              placeholder={agent ? `Tulis pesan ke ${agent.name}...` : "Buat atau pilih agent dulu"}
+              placeholder={pendingQuestion ? "Tulis tindak lanjut..." : agent ? `Tulis pesan ke ${agent.name}...` : "Buat atau pilih agent dulu"}
               disabled={!agent}
               busy={busy}
               onStop={() => void stopAgent()}
-              canSend={canSend}
+              canSend={canSend && !pendingQuestion}
               sendLabel={busyReading ? "Menunggu lampiran dibaca" : "Kirim pesan"}
               status={usage && <Context usage={usage} />}
               attachments={(attachments.length > 0 || pickedSkill || references.length > 0) && (
@@ -2160,8 +2219,8 @@ function Dashboard({
             edge="right"
             value={projectPanelWidth}
             min={320}
-            max={600}
-            onChange={setProjectPanelWidth}
+            max={projectMax}
+            onChange={width => setRequestedWidth(width === projectMax ? "max" : width)}
           />
           <ProjectPanel events={live} key={project.id} project={project} orgId={orgId} sending={sending} close={() => {
             setProjectPanelOpen(false);

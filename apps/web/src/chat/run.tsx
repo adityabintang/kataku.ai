@@ -30,7 +30,7 @@ function RunState({
     cancelled: [Square, "Dihentikan"],
   };
   const entry = state[run.status];
-  const resume = run.canResume && onResume;
+  const resume = run.status !== "waiting_input" && run.canResume && onResume;
   if (!entry && !resume) return null;
   const [Icon, text] = entry ?? [Pause, "Pekerjaan berhenti sebelum selesai"];
   return (

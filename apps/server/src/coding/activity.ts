@@ -5,6 +5,7 @@ import { stripTerminalControls } from "../terminal";
 import { redactSecrets } from "./workspace";
 
 const SECRET_PATTERNS: RegExp[] = [
+  /\btvly-[\w-]{16,}/g,
   /gh[pousr]_[A-Za-z0-9_]{20,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
@@ -94,8 +95,8 @@ export function parseSources(name: string, output: string): SourceLink[] {
 
 /** Built-in tools report failure as prose; match the fixed messages so the UI does not say done. */
 export function builtinFailed(name: string, output: string): boolean {
-  if (name === "web_search") return output.startsWith("Pencarian web gagal");
-  if (name === "computer_use") return /^computer_use (gagal|hanya|saat ini|tidak)/.test(output);
+  if (name === "web_search") return /^Pencarian web (gagal|tidak mengembalikan)/.test(output);
+  if (name === "computer_use") return /^computer_use (gagal|hanya|saat ini|tidak|membuka halaman, tetapi)/.test(output);
   if (name === "delegate_to_agent") return !output.startsWith("[Hasil dari ");
   if (name === "install_skill") return output.startsWith("Skill tidak dipasang");
   if (name === "run_shell_command") return !output.startsWith("Perintah menunggu persetujuan");
@@ -107,8 +108,11 @@ const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 export function errorStack(error: unknown): string | undefined {
   if (!(error instanceof Error) || !error.stack) return undefined;
-  const lines = error.stack.split(ROOT).join("").split("\n");
-  return clipText(lines.slice(0, 30).join("\n"), 4000);
+  const lines = error.stack.split(ROOT).join("").split("\n", 30);
+  const frames = lines.map((line) =>
+    /^\s+at /.test(line) ? line.replaceAll("\\", "/") : line,
+  );
+  return clipText(frames.join("\n"), 4000);
 }
 
 const planStatuses = new Set<PlanStatus>(["pending", "in_progress", "completed"]);

@@ -1,6 +1,8 @@
 import { ChangeList, type LiveEvent } from "./CodingLive";
 import { WebPreview } from "./chat/outputs";
-import { common, createLowlight } from "lowlight";
+import { Braces, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Download, File, FileCode2, FileText, Image, Search } from "lucide-react";
+import { CopyButton } from "./chat/primitives";
+import { highlightCode } from "./chat/highlight";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -60,17 +62,28 @@ function fileTree(paths: string[]) {
   return root;
 }
 
+function fileIcon(path: string) {
+  if (/\.(json|jsonc|yaml|yml)$/i.test(path)) return Braces;
+  if (/\.(png|jpg|jpeg|svg|webp|gif)$/i.test(path)) return Image;
+  if (/\.(md|txt|mdx)$/i.test(path)) return FileText;
+  if (/\.(tsx?|jsx?|css|html|py|rs|go|php|vue|svelte)$/i.test(path)) return FileCode2;
+  return File;
+}
+
 function Tree({
-  nodes,
+  files,
   selected,
   select,
 }: {
-  nodes: Map<string, FileNode>;
+  files: string[];
   selected: string;
   select: (path: string) => void;
 }) {
   const treeRef = useRef<HTMLUListElement>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => {
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLowerCase();
+  const nodes = useMemo(() => fileTree(files.filter(path => path.toLowerCase().includes(filter))), [files, filter]);
+  const directories = useMemo(() => {
     const paths = new Set<string>();
     const visit = (branch: Map<string, FileNode>) => {
       for (const node of branch.values()) {
@@ -82,7 +95,9 @@ function Tree({
     };
     visit(nodes);
     return paths;
-  });
+  }, [nodes]);
+  const [expanded, setExpanded] = useState(directories);
+  useEffect(() => { setExpanded(directories); }, [filter]);
   const [focusedPath, setFocusedPath] = useState("");
   const visibleNodes = useMemo(() => {
     const map = new Map<string, FileNode>();
@@ -111,10 +126,10 @@ function Tree({
     visit(nodes);
     return paths;
   }, [expanded, nodes]);
-  const tabStop = focusedPath || (visiblePaths.includes(selected) ? selected : visiblePaths[0] ?? "");
+  const tabStop = (visiblePaths.includes(focusedPath) && focusedPath) || (visiblePaths.includes(selected) ? selected : visiblePaths[0] ?? "");
 
   useEffect(() => {
-    if (!focusedPath) return;
+    if (!focusedPath || !treeRef.current?.contains(document.activeElement)) return;
     const item = [
       ...(treeRef.current?.querySelectorAll<HTMLButtonElement>('[role="treeitem"]') ?? []),
     ].find((candidate) => candidate.dataset.treePath === focusedPath);
@@ -171,6 +186,7 @@ function Tree({
     return sorted.map((node, index) => {
       const isDirectory = Boolean(node.children);
       const open = expanded.has(node.path);
+      const Icon = isDirectory ? (open ? ChevronDown : ChevronRight) : fileIcon(node.path);
       return (
         <li key={node.path} role="none">
           <button
@@ -191,11 +207,8 @@ function Tree({
               else select(node.path);
             }}
           >
-            <span className="kataku-project-tree-caret" aria-hidden="true">
-              {isDirectory ? (open ? "⌄" : "›") : ""}
-            </span>
-            <span className={`kataku-project-tree-mark${isDirectory ? " is-folder" : " is-file"}`} aria-hidden="true" />
-            <span className="kataku-project-tree-label">{node.label}</span>
+            <Icon size={15} aria-hidden="true" />
+            <span title={node.path} className="kataku-project-tree-label">{node.label}</span>
           </button>
           {isDirectory && open && (
             <ul role="group">{render(node.children!, level + 1)}</ul>
@@ -205,55 +218,34 @@ function Tree({
     });
   };
 
+  const allOpen = [...directories].every(path => expanded.has(path));
+  const Toggle = allOpen ? ChevronsDownUp : ChevronsUpDown;
+  const label = allOpen ? "Tutup semua folder" : "Buka semua folder";
   return (
-    <ul
-      ref={treeRef}
-      className="kataku-project-tree-root"
-      role="tree"
-      aria-label="Struktur file proyek"
-      aria-describedby="kataku-project-tree-help"
-      onKeyDown={onTreeKeyDown}
-    >
-      {render(nodes, 1)}
-    </ul>
+    <>
+      <div className="project-search">
+        <label><Search size={14} aria-hidden="true" />
+          <input type="search" aria-label="Cari file" placeholder="Cari file" value={query}
+            onChange={event => { setFocusedPath(""); setQuery(event.target.value); }} />
+        </label>
+        <button type="button" className="icon-button" title={label} aria-label={label}
+          disabled={!directories.size} onClick={() => { setFocusedPath(""); setExpanded(allOpen ? new Set() : directories); }}>
+          <Toggle size={15} />
+        </button>
+      </div>
+      {!nodes.size && <p className="kataku-project-notice" role="status">File tidak ditemukan.</p>}
+      <ul
+        ref={treeRef}
+        className="kataku-project-tree-root"
+        role="tree"
+        aria-label="Struktur file proyek"
+        aria-describedby="kataku-project-tree-help"
+        onKeyDown={onTreeKeyDown}
+      >
+        {render(nodes, 1)}
+      </ul>
+    </>
   );
-}
-
-const languages: Record<string, string> = {
-  js: "javascript",
-  jsx: "javascript",
-  ts: "typescript",
-  tsx: "typescript",
-  html: "xml",
-  vue: "xml",
-  svelte: "xml",
-  svg: "xml",
-  css: "css",
-  json: "json",
-  md: "markdown",
-  py: "python",
-  php: "php",
-  rs: "rust",
-  go: "go",
-  java: "java",
-  yml: "yaml",
-  yaml: "yaml",
-  sh: "bash",
-};
-const highlighter = createLowlight(common);
-type HighlightNode = ReturnType<typeof highlighter.highlight>["children"][number];
-
-function renderCode(node: HighlightNode, index: number): ReactNode {
-  if (node.type === "text") return node.value;
-  if (node.type === "element") {
-    const classes = node.properties.className;
-    return (
-      <span key={index} className={Array.isArray(classes) ? classes.join(" ") : undefined}>
-        {node.children.map(renderCode)}
-      </span>
-    );
-  }
-  return null;
 }
 
 export default function ProjectPanel({
@@ -290,7 +282,6 @@ export default function ProjectPanel({
     : project.files.includes("README.md")
       ? "README.md"
       : (project.files[0] ?? "");
-  const tree = useMemo(() => fileTree(project.files), [project.files]);
   const buildState = project.buildStatus;
   const buildLabel = {
     idle: "Belum dibangun",
@@ -346,13 +337,9 @@ export default function ProjectPanel({
     source?.path === displayPath && source.revision === project.revision
       ? source.content
       : undefined;
-  const highlighted = useMemo(() => {
-    const extension = displayPath.split(".").pop() ?? "";
-    const language = Object.hasOwn(languages, extension) ? languages[extension] : undefined;
-    return language && highlighter.registered(language) && content && content.length < 100_000
-      ? highlighter.highlight(language, content).children.map(renderCode)
-      : null;
-  }, [content, displayPath]);
+  const highlighted = useMemo(() => content === undefined ? null
+    : highlightCode(content, displayPath.split(".").pop()?.toLowerCase() ?? ""), [content, displayPath]);
+  const numbers = useMemo(() => content?.split("\n").map((_, i) => i + 1).join("\n"), [content]);
 
   async function refresh() {
     setError("");
@@ -544,17 +531,25 @@ export default function ProjectPanel({
             {project.files.length ? (
               <div className="coding-project-files kataku-project-files">
                 <nav className="coding-project-tree kataku-project-tree" aria-label="File proyek">
-                  <div className="kataku-project-section-label">File proyek</div>
                   <p id="kataku-project-tree-help" className="visually-hidden">
                     Gunakan tombol panah untuk berpindah. Panah kanan dan kiri membuka atau menutup folder.
                     Enter memilih file.
                   </p>
-                  <Tree nodes={tree} selected={displayPath} select={setSelected} />
+                  <Tree files={project.files} selected={displayPath} select={setSelected} />
                 </nav>
                 <section className="coding-project-source kataku-project-source" aria-label="Kode sumber">
                   <div className="kataku-project-source-head">
-                    <p>{displayPath}</p>
-                    <span>Baca saja</span>
+                    <p title={displayPath}>{displayPath}</p>
+                    {content !== undefined && <>
+                      <CopyButton text={content} label="Salin kode" />
+                      <button type="button" className="icon-button" title="Unduh file" aria-label="Unduh file" onClick={() => {
+                        const link = document.createElement("a");
+                        link.href = URL.createObjectURL(new Blob([content], { type: "text/plain" }));
+                        link.download = displayPath.split("/").pop()!;
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                      }}><Download size={15} /></button>
+                    </>}
                   </div>
                   <div className="kataku-project-source-content">
                     {content === undefined && !error ? (
@@ -570,13 +565,10 @@ export default function ProjectPanel({
                           Coba lagi
                         </button>
                       </div>
-                    ) : highlighted !== null ? (
-                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
-                        <code>{highlighted}</code>
-                      </pre>
                     ) : (
                       <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
-                        <code>{content}</code>
+                        <span className="project-lines" aria-hidden="true">{numbers}</span>
+                        <code>{highlighted}</code>
                       </pre>
                     )}
                   </div>

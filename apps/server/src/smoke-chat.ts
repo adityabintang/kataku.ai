@@ -19,6 +19,7 @@ try {
   process.env.DATABASE_URL = baseUrl.href;
   process.env.ENCRYPTION_KEY = randomBytes(32).toString("base64");
   process.env.DAYTONA_API_KEY = "";
+  process.env.TAVILY_API_KEY = "fixture";
 
   // Old data first, to prove the versioning migration linearizes it exactly once.
   const migration = postgres(baseUrl.href, { max: 1, onnotice: () => {} });
@@ -68,8 +69,8 @@ try {
   }
 
   globalThis.fetch = (async (input: any, init?: any) => {
-    if (String(input).startsWith("https://duckduckgo.com/html/")) {
-      return new Response('<a class="result__a" href="https://docs.example/guide">Panduan resmi</a><a class="result__snippet">Ringkas.</a>');
+    if (String(input) === "https://api.tavily.com/search") {
+      return Response.json({ results: [{ title: "Panduan resmi", url: "https://docs.example/guide", content: "Ringkas." }] });
     }
     return originalFetch(input, init);
   }) as typeof fetch;

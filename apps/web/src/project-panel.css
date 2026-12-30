@@ -1,5 +1,7 @@
 .coding-project-panel.kataku-project-panel {
-  width: 100%;
+  container: project / inline-size;
+  width: auto;
+  margin: 0;
   max-width: none;
   min-width: 0;
   min-height: 0;
@@ -7,8 +9,9 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-l);
+  border: 0;
+  border-inline-start: 1px solid var(--color-border);
+  border-radius: 0;
   color: var(--color-ink);
 }
 
@@ -27,8 +30,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 20px 16px;
-  border-bottom: 1px solid var(--color-border);
+  padding: 14px 16px 6px;
 }
 
 .kataku-project-identity {
@@ -103,6 +105,7 @@
 }
 
 .kataku-project-tabs {
+  overflow-x: auto;
   flex: none;
   display: flex;
   align-items: stretch;
@@ -110,7 +113,7 @@
   min-width: 0;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-background);
+  background: var(--color-surface);
 }
 
 .kataku-project-tab {
@@ -136,7 +139,7 @@
 .kataku-project-tab[aria-pressed="true"]::after {
   position: absolute;
   right: 10px;
-  bottom: -1px;
+  bottom: 0;
   left: 10px;
   height: 2px;
   background: var(--color-accent);
@@ -149,14 +152,14 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  min-height: 54px;
-  padding: 5px 16px;
+  min-height: 44px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--color-border);
 }
 
 .kataku-project-action {
-  min-height: 44px;
-  padding: 7px 10px;
+  min-height: 36px;
+  padding: 6px 8px;
   color: var(--color-ink-secondary);
   font-size: 12px;
 }
@@ -213,12 +216,16 @@
   flex: 1;
 }
 
+.kataku-project-preview .ai-web-bar {
+  border-top: 0;
+}
+
 .coding-project-files.kataku-project-files {
   min-width: 0;
   min-height: 0;
   flex: 1;
   display: grid;
-  grid-template-rows: minmax(124px, 0.42fr) minmax(180px, 1fr);
+  grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
   overflow: hidden;
 }
 
@@ -230,18 +237,43 @@
   background: var(--color-surface);
 }
 
-.kataku-project-section-label {
+.project-search {
   position: sticky;
-  z-index: 1;
   top: 0;
-  padding: 10px 16px 7px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 7px;
+  gap: 4px;
   color: var(--color-ink-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.project-search .icon-button {
+  min-height: 32px;
+  padding: 0;
+}
+
+.project-search label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 8px;
+  gap: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-s);
+}
+
+.project-search input {
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
 }
 
 .kataku-project-tree-root,
@@ -260,7 +292,7 @@
 .coding-project-tree .kataku-project-tree-item {
   width: 100%;
   min-width: 0;
-  min-height: 40px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -271,8 +303,8 @@
   background: transparent;
   box-shadow: none;
   color: var(--color-ink-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-primary);
+  font-size: 13px;
   font-weight: 400;
   line-height: 1.4;
   text-align: start;
@@ -280,56 +312,19 @@
 }
 
 .coding-project-tree .kataku-project-tree-item[aria-selected="true"] {
-  border-color: var(--color-accent);
   background: var(--color-accent-soft);
   color: var(--color-accent-text);
 }
 
-.kataku-project-tree-caret {
-  width: 13px;
+.kataku-project-tree-item svg {
   flex: none;
-  color: var(--color-ink-tertiary);
-  font-family: var(--font-primary);
-  font-size: 15px;
-  line-height: 1;
-  text-align: center;
-}
-
-.kataku-project-tree-mark {
-  position: relative;
-  width: 13px;
-  height: 11px;
-  flex: none;
-  border: 1px solid currentColor;
-  border-radius: 2px;
-  color: var(--color-ink-tertiary);
-}
-
-.kataku-project-tree-mark.is-folder {
-  height: 9px;
-  margin-top: 2px;
-  border-radius: 2px;
-}
-
-.kataku-project-tree-mark.is-folder::before {
-  position: absolute;
-  top: -4px;
-  left: -1px;
-  width: 6px;
-  height: 3px;
-  border: 1px solid currentColor;
-  border-bottom: 0;
-  border-radius: 2px 2px 0 0;
-  content: "";
-}
-
-.kataku-project-tree-item[aria-selected="true"] .kataku-project-tree-mark {
-  color: var(--color-accent-text);
+  color: var(--color-ink-secondary);
 }
 
 .kataku-project-tree-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .coding-project-source.kataku-project-source {
@@ -349,23 +344,35 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
 }
 
-.kataku-project-source-head p {
+.kataku-project-source-head > p:first-child {
+  padding: 0;
   min-width: 0;
-  margin: 0;
-  color: var(--color-ink);
-  font: 12px/1.45 var(--font-mono);
-  overflow-wrap: anywhere;
+  margin: 0 auto 0 0;
+  font: 600 12px/1.45 var(--font-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
 }
 
-.kataku-project-source-head span {
+.project-lines {
+  position: sticky;
+  left: 0;
   flex: none;
-  color: var(--color-ink-secondary);
-  font-size: 11px;
+  min-width: 3.5em;
+  padding-inline: 8px 12px;
+  margin-inline-end: 12px;
+  border-inline-end: 1px solid var(--color-border);
+  background: var(--color-background);
+  color: var(--color-ink-tertiary);
+  text-align: right;
+  white-space: pre;
+  user-select: none;
 }
 
 .kataku-project-source-content {
@@ -376,11 +383,13 @@
   overscroll-behavior: contain;
 }
 
-.kataku-project-source-content pre {
+.kataku-project-source-content > pre[tabindex] {
+  display: flex;
+  align-items: stretch;
   min-width: max-content;
   min-height: 100%;
   margin: 0;
-  padding: 14px 16px 24px;
+  padding: 12px 16px 24px 0;
   overflow: visible;
   background: transparent;
   color: var(--color-ink);
@@ -429,6 +438,19 @@
 .kataku-project-panel :focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+
+@container project (min-width: 639px) {
+  /* The panel's 1px divider sits outside its content box. */
+  .coding-project-files.kataku-project-files {
+    grid-template-columns: clamp(180px, 26%, 300px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .coding-project-source.kataku-project-source {
+    border-top: 0;
+    border-inline-start: 1px solid var(--color-border);
+  }
 }
 
 @media (hover: hover) {

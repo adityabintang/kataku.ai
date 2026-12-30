@@ -1094,7 +1094,7 @@ app.post("/api/chat", requireAuth, requireOrg, async (c) => {
     if (error instanceof ArtifactError) return c.json({ error: error.message }, error.status);
     throw error;
   }
-  if (agentRuntimeConfig.enabled && mode === "agent") {
+  if (agentRuntimeConfig.enabled && (mode === "plan" || mode === "agent")) {
     if (!conversationId) {
       const conversations = await sql<any[]>`
         INSERT INTO conversations (organization_id, agent_id, user_id, title)
@@ -1332,7 +1332,35 @@ app.post("/api/coding-runs/:id/resume", requireAuth, requireOrg, async (c) => {
     instruction: body.instruction,
   });
   if (!resumed) return c.json({ error: "Run tidak dapat dilanjutkan dari checkpoint." }, 409);
-  return c.json({ ok: true, status: "queued" }, 202);
+  if (resumed.status === "running") {
+    // Only persistent runs are claimed by the worker. Continue inline runs here.
+    const runId = c.req.param("id")!;
+    const scope = { orgId: c.get("orgId"), userId: c.get("user").id };
+    const { state, agentId, conversationId } = resumed;
+    const continueRun = async () => {
+      const agent = await getOwnedAgent(scope.userId, scope.orgId, agentId);
+      if (!agent) throw new Error("Agent tidak ditemukan.");
+      const references = await loadArtifactReferences(scope, state.referenceRevisionIds ?? []);
+      const result = await chatWithAgent({
+        ...scope, agent, conversationId, references, existingRunId: runId,
+        source: "dashboard", content: "Lanjutkan pekerjaan.", skipUserMessage: true,
+        resume: {
+          messages: state.messages,
+          mode: state.mode === "plan" || state.mode === "agent" ? state.mode : undefined,
+          model: state.model,
+          reasoningEffort: state.reasoningEffort,
+          remaining: agentRuntimeConfig.progressIntervalRounds,
+        },
+      });
+      if (!result.codingRunId) throw new Error("Run tidak dapat dilanjutkan.");
+    };
+    void continueRun().catch(async () => {
+      await sql`UPDATE coding_runs SET status='failed', completed_at=now(), updated_at=now(),
+        error='Pekerjaan gagal dilanjutkan.'
+        WHERE id=${runId} AND status='running' AND organization_id=${scope.orgId} AND user_id=${scope.userId}`;
+    });
+  }
+  return c.json({ ok: true, status: resumed.status, message: resumed.message && mapMessage(resumed.message) }, 202);
 });
 
 app.get("/api/agent-runs/active", requireAuth, requireOrg, async (c) => {

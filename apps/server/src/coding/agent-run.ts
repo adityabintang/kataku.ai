@@ -1,4 +1,5 @@
 import type { RunEvent } from "@kataku/shared-types";
+import type { ChatMode } from "../artifacts";
 import { estimateTokens } from "../agent-runtime/context";
 import type { LLMMessage, LLMProvider, ReasoningEffort, ToolCall, ToolDef } from "../llm";
 import {
@@ -117,6 +118,7 @@ export interface CodingAgentLoopInput {
   baseUrl?: string;
   reasoningEffort?: ReasoningEffort;
   maxRounds: number;
+  mode?: ChatMode;
   continueAfterRoundLimit?: boolean;
   stallRepeatLimit?: number;
   stallRecoveryLimit?: number;
@@ -143,6 +145,7 @@ export interface CodingAgentLoopResult {
   status: Exclude<CodingRunStatus, "running"> | "waiting";
   error?: string;
   clarification?: boolean;
+  stopReason?: string;
 }
 
 function emit(input: CodingAgentLoopInput, event: Omit<CodingRunEvent, "at">): void {
@@ -168,9 +171,15 @@ export async function runCodingAgentLoop(
 ): Promise<CodingAgentLoopResult> {
   const toolEvents: { name: string; status: string }[] = [];
   let rounds = 0;
+  let failureReason: string | undefined;
+  const research = new Set<string>();
+  let stalledResearch = 0;
+  let webFailures = 0;
+  const researchTool = (name: string) =>
+    input.mode === "plan" && (name === "web_search" || name === "computer_use");
   emit(input, { type: "started" });
 
-  const askModel = async () => {
+  const askModel = async (summarizing = false) => {
     await input.onModelWait?.();
     const startedAt = Date.now();
     let pending = "";
@@ -192,16 +201,17 @@ export async function runCodingAgentLoop(
       lastSent = Date.now();
       await input.onModelText(text);
     };
+    const tools = summarizing ? [] : input.tools;
     const result = await input.provider.chat(
       input.messages,
-      input.tools,
+      tools,
       input.apiKey,
       input.model,
       input.baseUrl,
       {
         reasoningEffort: input.reasoningEffort,
         signal: input.signal,
-        onText: input.onModelText ? async (delta) => {
+        onText: input.onModelText && !summarizing ? async (delta) => {
           answerStarted ??= Date.now();
           pending += delta;
           if (Date.now() - lastSent >= 100 || pending.length >= 2048) await flush();
@@ -212,7 +222,14 @@ export async function runCodingAgentLoop(
           if (Date.now() - lastSent >= 100 || thought.length >= 2048) await flush();
         } : undefined,
       },
-    );
+    ).catch((error) => {
+      if (!summarizing || aborted(input.signal)) {
+        failureReason = "provider_error";
+        throw error;
+      }
+      return null;
+    });
+    if (!result) return { content: "", toolCalls: [], finishReason: "summary_error" };
     await flush();
     if (result.reasoning?.trim()) {
       emit(input, {
@@ -229,7 +246,7 @@ export async function runCodingAgentLoop(
         model: input.model,
         inputTokens: reported
           ? result.usage!.inputTokens!
-          : estimateTokens(JSON.stringify(input.messages) + JSON.stringify(input.tools)),
+          : estimateTokens(JSON.stringify(input.messages) + JSON.stringify(tools)),
         outputTokens: reported
           ? (result.usage!.outputTokens ?? 0)
           : estimateTokens(result.content + (result.reasoning ?? "") + JSON.stringify(result.toolCalls)),
@@ -243,6 +260,31 @@ export async function runCodingAgentLoop(
     return result;
   };
 
+  const partialAnswer = async (reason: string): Promise<CodingAgentLoopResult> => {
+    input.messages.push({
+      role: "system",
+      content: "Hentikan riset. Tanpa tool, jawab permintaan awal secara parsial berdasarkan hasil yang sudah tersedia. Bedakan temuan dari asumsi, sebutkan bagian yang belum terverifikasi dan hanya kutip sumber yang berhasil diperoleh. Jangan mengklaim tindakan yang belum dilakukan.",
+    });
+    const notice = `**Hasil sementara**\n\nRiset web berhenti karena tidak ada sumber baru yang bisa diverifikasi.${webFailures ? ` Ada ${webFailures} pencarian atau akses halaman yang gagal.` : ""}\n\n`;
+    await input.onModelText?.(notice);
+    const summary = aborted(input.signal) ? null : await askModel(true);
+    if (aborted(input.signal)) {
+      emit(input, { type: "cancelled" });
+      return { content: "Dihentikan.", messages: input.messages, toolEvents, rounds, status: "cancelled" };
+    }
+    const usable = summary && !summary.toolCalls.length && summary.finishReason !== "content_filter" &&
+      summary.content.trim();
+    const fallback = research.size
+      ? "Rangkuman belum tersedia. Sumber yang ditemukan tercantum di riwayat aktivitas. Isinya masih perlu diperiksa."
+      : "Belum ada sumber web yang berhasil diverifikasi. Coba lagi nanti atau berikan tautan sumber yang dapat diakses.";
+    await input.onModelText?.(usable || fallback);
+    emit(input, { type: "completed" });
+    return {
+      content: notice + (usable || fallback), messages: input.messages, toolEvents, rounds,
+      status: "completed", stopReason: usable ? reason : "research_summary_unavailable",
+    };
+  };
+
   try {
     let partialContent = "";
     let lastToolSignature = "";
@@ -251,8 +293,10 @@ export async function runCodingAgentLoop(
     const recoverTruncatedOutput = async (initial: Awaited<ReturnType<typeof askModel>>) => {
       let current = initial;
       while (current.finishReason === "length") {
+        failureReason = "truncated_output";
         if (current.toolCalls.length) throw new Error("Panggilan tool terpotong dan tidak aman dijalankan.");
         if (!current.content.trim()) throw new Error("Provider menghentikan output tanpa bagian jawaban yang valid.");
+        failureReason = undefined;
         partialContent = mergeContinuedText(partialContent, current.content);
         input.messages.push({ role: "assistant", content: current.content });
         input.messages.push({
@@ -262,6 +306,7 @@ export async function runCodingAgentLoop(
         current = await askModel();
       }
       if (current.finishReason === "content_filter") {
+        failureReason = "content_filter";
         throw new Error("Provider menolak jawaban karena kebijakan konten.");
       }
       return current;
@@ -270,7 +315,7 @@ export async function runCodingAgentLoop(
 
     while (
       result.toolCalls.length &&
-      (input.continueAfterRoundLimit || rounds < input.maxRounds)
+      (input.mode === "plan" || input.mode === "agent" || input.continueAfterRoundLimit || rounds < input.maxRounds)
     ) {
       const toolSignature = JSON.stringify(
         result.toolCalls.map((toolCall) => ({ name: toolCall.name, arguments: toolCall.arguments })),
@@ -280,6 +325,10 @@ export async function runCodingAgentLoop(
       if (repeatedToolBatches >= (input.stallRepeatLimit ?? 3)) {
         stallRecoveries++;
         if (stallRecoveries > (input.stallRecoveryLimit ?? 3)) {
+          if (!aborted(input.signal) && result.toolCalls.every((call) => researchTool(call.name))) {
+            return await partialAnswer("research_repeated");
+          }
+          failureReason = "repeated_tools";
           throw new Error("Agent dihentikan karena mengulang tool tanpa progres.");
         }
         repeatedToolBatches = 0;
@@ -302,6 +351,9 @@ export async function runCodingAgentLoop(
       }
 
       rounds++;
+      const before = research.size;
+      const failuresBefore = webFailures;
+      let researched = false;
       input.messages.push({
         role: "assistant",
         content: result.content || "",
@@ -370,6 +422,12 @@ export async function runCodingAgentLoop(
         toolEvents[toolEvents.length - 1] = { name: call.name, status };
         const awaitingShell = call.name === "run_shell_command" && !failed && !builtinFailed(call.name, output);
         const sources = status === "done" ? parseSources(call.name, output) : [];
+        if (researchTool(call.name)) {
+          researched = true;
+          if (status === "failed") webFailures++;
+          // Opening a search result is progress even if the URL was already listed.
+          for (const source of sources) research.add(call.name + ":" + source.url);
+        }
         const commit = status === "done" ? commitFromOutput(call.name, output) : undefined;
         const summary = clarification ? {} : summarizeToolOutput(output);
         emit(input, {
@@ -393,7 +451,21 @@ export async function runCodingAgentLoop(
         });
         if (clarification) {
           await input.onRoundComplete?.(input.messages, rounds);
-          emit(input, { type: "waiting_input" });
+          const options = call.name === input.clarificationToolName && Array.isArray(call.arguments.options)
+            ? call.arguments.options.slice(0, 4) : [];
+          const labels = new Set<string>();
+          let hasRecommendation = false;
+          const choices = options.flatMap((option) => {
+            if (typeof option?.label !== "string") return [];
+            const label = option.label.trim().slice(0, 120);
+            if (!label || labels.has(label)) return [];
+            labels.add(label);
+            const recommended = !hasRecommendation && option.recommended === true;
+            hasRecommendation ||= recommended;
+            const description = typeof option.description === "string" ? option.description.trim().slice(0, 300) : undefined;
+            return [{ label, description, recommended }];
+          });
+          emit(input, { type: "waiting_input", clarification: { question: clarification, options: choices } });
           return { content: clarification, messages: input.messages, toolEvents, rounds, status: "waiting_input", clarification: true };
         }
       }
@@ -423,6 +495,18 @@ export async function runCodingAgentLoop(
           status: "waiting",
         };
       }
+      if (researched) {
+        stalledResearch = research.size > before ? 0 : stalledResearch + 1;
+        if (stalledResearch >= Math.max(1, input.stallRecoveryLimit ?? 3)) {
+          return await partialAnswer("research_stalled");
+        }
+        if (webFailures > failuresBefore || stalledResearch) {
+          input.messages.push({
+            role: "system",
+            content: "Sebagian riset gagal atau tidak memberi sumber baru. Jangan ulangi URL atau kueri yang gagal. Gunakan kueri berbeda, sumber alternatif, atau buka tautan dari hasil pencarian yang berhasil. Jika bukti terbatas, jawab secara parsial dan jelaskan apa yang belum bisa diverifikasi.",
+          });
+        }
+      }
       result = await recoverTruncatedOutput(await askModel());
     }
 
@@ -430,6 +514,8 @@ export async function runCodingAgentLoop(
       !aborted(input.signal) &&
       (result.toolCalls.length > 0 || (!result.content.trim() && !partialContent.trim()))
     ) {
+      if (!result.toolCalls.length && stalledResearch) return await partialAnswer("research_empty");
+      failureReason = result.toolCalls.length ? "round_limit" : "empty_answer";
       throw new Error(
         result.toolCalls.length > 0
           ? "Agent belum menyelesaikan tool call yang tertunda."
@@ -456,6 +542,7 @@ export async function runCodingAgentLoop(
       toolEvents,
       rounds,
       status: "failed",
+      stopReason: failureReason,
       error: message,
     };
   }

@@ -21,11 +21,13 @@ export const worker = new PersistentAgentWorker(async (run, checkpoint, signal) 
   const agent = rows[0];
   if (!agent) return { status: "failed", reason: "Run atau agent tidak ditemukan." };
 
+  // Older checkpoints came from the Agent-only queue.
+  const mode = checkpoint?.mode ?? "agent";
   const resume: ChatContinuation | undefined = checkpoint?.messages.length
     ? {
         messages: checkpoint.messages,
         remaining: agentRuntimeConfig.progressIntervalRounds,
-        mode: checkpoint.mode as ChatContinuation["mode"],
+        mode,
         reasoningEffort: checkpoint.reasoningEffort,
         model: checkpoint.model,
       }
@@ -50,7 +52,8 @@ export const worker = new PersistentAgentWorker(async (run, checkpoint, signal) 
     source: "dashboard",
     channelRole: "owner",
     conversationId: run.conversationId,
-    mode: "agent",
+    mode,
+    reasoningEffort: checkpoint?.reasoningEffort,
     resume,
     existingRunId: run.id,
     skipUserMessage: true,

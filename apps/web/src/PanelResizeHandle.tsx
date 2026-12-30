@@ -37,7 +37,7 @@ export default function PanelResizeHandle({
     const active = pointer.current;
     if (!active || active.id !== event.pointerId) return;
     const delta = (event.clientX - active.x) * growDirection;
-    if (Math.abs(delta) > 3) active.moved = true;
+    if (delta !== 0) active.moved = true;
     if (active.moved) onChange(clamp(active.width + delta, min, max));
   }
 

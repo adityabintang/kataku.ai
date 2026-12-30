@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import { highlightCode } from "./highlight";
 import remarkGfm from "remark-gfm";
 import type { ViewStatus } from "./run-view";
 
@@ -245,7 +246,20 @@ const markdownComponents: Components = {
       {children}
     </a>
   ),
-  pre: ({ children }) => <pre className="answer-pre" tabIndex={0}>{children}</pre>,
+  pre: ({ node, children }) => {
+    const code = node?.children[0];
+    if (code?.type !== "element" || code.children[0]?.type !== "text") return <pre>{children}</pre>;
+    const language = /language-([^\s,]+)/.exec(String(code.properties.className ?? ""))?.[1] ?? "";
+    const text = code.children[0].value.replace(/\n$/, "");
+    return (
+      <figure className="ai-code answer-fence">
+        <figcaption><span>{language || "Kode"}</span><CopyButton text={text} label="Salin kode" /></figcaption>
+        <pre className="answer-pre" tabIndex={0}>
+          <code className="answer-code-block">{highlightCode(text, language.toLowerCase())}</code>
+        </pre>
+      </figure>
+    );
+  },
   code: ({ className, children }) => (
     <code className={className ? `answer-code-block ${className}` : "answer-code"}>{children}</code>
   ),
@@ -262,7 +276,7 @@ const markdownComponents: Components = {
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="answer-md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents} skipHtml>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {text}
       </ReactMarkdown>
     </div>

@@ -4,7 +4,7 @@ import type { RunEvent } from "@kataku/shared-types";
 import { groupTranscript } from "../chatTranscript";
 import type { LiveEvent } from "../CodingLive";
 import { parseUserMessage, replaceUserText } from "./message-text";
-import { buildGraph, buildRunView, buildTree, latestUsage, mergeChanges, parseStack } from "./run-view";
+import { buildGraph, buildRunView, buildTree, latestUsage, linkResumedRuns, resumedRun, mergeChanges, parseStack } from "./run-view";
 
 const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
 const live = (id: number, kind: string, payload: object = {}, runId = "r"): LiveEvent => ({
@@ -121,4 +121,34 @@ test("an error from a retried attempt is not shown once the run is no longer fai
     expect(buildRunView({ id: "r", status, events }, []).failure).toBeUndefined();
   }
   expect(buildRunView({ id: "r", status: "failed", events }, []).failure?.message).toBe("Provider error 503");
+});
+
+test("successive clarification answers move the same run and its approvals to the latest user turn", () => {
+  const messages = [
+    { id: "u1", role: "user" }, { id: "q1", role: "assistant" },
+    { id: "u2", role: "user" }, { id: "q2", role: "assistant" },
+    { id: "u3", role: "user" },
+  ];
+  const first = { id: "r", status: "waiting_input", promptMessageId: "u1", assistantMessageId: "q1" };
+  const second = resumedRun(first, "queued", "u2");
+  expect(second.assistantMessageId).toBeNull();
+  expect(groupTranscript(messages.slice(0, 3), [second], []).turns[1].runs).toEqual([second]);
+  const third = resumedRun({ ...second, assistantMessageId: "q2" }, "running", "u3");
+  const approval = { id: "a", runId: "r" };
+  const { turns } = groupTranscript(messages, [third], [approval]);
+  expect(turns.map(turn => turn.runs.length)).toEqual([0, 0, 1]);
+  expect(turns[2].approvals).toEqual([approval]);
+  expect(resumedRun(first, "running").assistantMessageId).toBe("q1");
+});
+
+test("an old run uses the latest recorded resume only until its reply arrives", () => {
+  const messages = [
+    { id: "q", role: "assistant" }, { id: "u", role: "user" }, { id: "reply", role: "assistant" },
+  ];
+  const events = [live(1, "run.resumed", { messageId: "u" })];
+  const run = { id: "r", status: "running", assistantMessageId: "q" };
+  expect(linkResumedRuns([run], events, messages)[0].promptMessageId).toBe("u");
+  const completed = { ...run, status: "completed", assistantMessageId: "reply" };
+  expect(linkResumedRuns([completed], events, messages)).toEqual([completed]);
+  expect(linkResumedRuns([run], events, messages.slice(0, 1))).toEqual([run]);
 });

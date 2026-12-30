@@ -28,9 +28,57 @@ function resolveResultUrl(href: string) {
   }
 }
 
+export async function tavilySearch(
+  query: string,
+  apiKey: string,
+  request: (url: string, init: RequestInit) => Promise<Response> = fetch,
+) {
+  const failure = "Pencarian web gagal: ";
+  try {
+    const res = await request("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query, search_depth: "basic", max_results: MAX_RESULTS }),
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      const detail = [401, 403].includes(res.status)
+        ? "Periksa konfigurasi akses Tavily."
+        : [432, 433].includes(res.status)
+          ? "Periksa kuota Tavily."
+          : res.status === 429 ? "Batas permintaan tercapai. Coba lagi nanti." : "";
+      return `${failure}Tavily HTTP ${res.status}. ${detail}`.trim();
+    }
+    const data = await res.json() as { results?: { url?: string; title?: string; content?: string }[] };
+    if (!Array.isArray(data?.results)) return failure + "Format respons Tavily tidak valid.";
+    const results: string[] = [];
+    const seen = new Set<string>();
+    for (const item of data.results) {
+      if (typeof item?.url !== "string" || !URL.canParse(item.url)) continue;
+      const url = new URL(item.url);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || seen.has(url.href)) continue;
+      seen.add(url.href);
+      const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
+      const snippet = typeof item.content === "string" ? item.content.replace(/\s+/g, " ").trim() : "";
+      // Keep the numbered title/URL format consumed by parseSources and the chat UI.
+      results.push(`${results.length + 1}. ${title.slice(0, 200) || url.hostname}\n${url.href}\n${snippet.slice(0, 1200)}`);
+      if (results.length >= MAX_RESULTS) break;
+    }
+    if (!results.length) return "Pencarian web tidak mengembalikan hasil yang bisa dibaca. Coba kueri lain.";
+    return `Hasil pencarian web untuk "${query}":\n\n${results.join("\n\n")}`;
+  } catch (error) {
+    if (error instanceof SyntaxError) return failure + "Respons Tavily bukan JSON yang valid.";
+    if (error instanceof Error && error.name === "TimeoutError") return failure + "Tavily melewati batas waktu.";
+    return failure + "Tidak dapat terhubung ke Tavily.";
+  }
+}
+
 export async function webSearch(args: any) {
   const query = String(args?.query ?? "").trim();
   if (!query) return "Pencarian web gagal: query kosong.";
+  const apiKey = process.env.TAVILY_API_KEY?.trim();
+  if (apiKey) return tavilySearch(query, apiKey);
   const url = `https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
   let res: Response;
   try {

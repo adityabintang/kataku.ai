@@ -1,4 +1,5 @@
 import type { LLMMessage, ReasoningEffort } from "../llm";
+import type { ChatMode } from "../artifacts";
 
 export type PersistentRunStatus =
   | "queued"
@@ -27,7 +28,7 @@ export interface AgentCheckpointState {
   objective: string;
   messages: LLMMessage[];
   summary?: AgentContextSummary;
-  mode?: string;
+  mode?: ChatMode;
   model: { provider: string; id: string; baseUrl?: string };
   reasoningEffort?: ReasoningEffort;
   round: number;
