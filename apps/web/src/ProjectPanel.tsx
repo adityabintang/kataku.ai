@@ -1,4 +1,3 @@
-import { Code2, Download, FileDiff, Maximize2, Monitor, RotateCw, X } from "lucide-react";
 import { ChangeList, type LiveEvent } from "./CodingLive";
 import { WebPreview } from "./chat/outputs";
 import { common, createLowlight } from "lowlight";
@@ -65,12 +64,10 @@ function Tree({
   nodes,
   selected,
   select,
-  search,
 }: {
   nodes: Map<string, FileNode>;
   selected: string;
   select: (path: string) => void;
-  search: string;
 }) {
   const treeRef = useRef<HTMLUListElement>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => {
@@ -87,47 +84,6 @@ function Tree({
     return paths;
   });
   const [focusedPath, setFocusedPath] = useState("");
-  const normalizedSearch = search.trim().toLocaleLowerCase();
-  const filteredNodes = useMemo(() => {
-    if (!normalizedSearch) return nodes;
-    const filter = (branch: Map<string, FileNode>): Map<string, FileNode> => {
-      const result = new Map<string, FileNode>();
-      for (const node of branch.values()) {
-        if (!node.children) {
-          if (`${node.path} ${node.label}`.toLocaleLowerCase().includes(normalizedSearch)) {
-            result.set(node.label, node);
-          }
-          continue;
-        }
-        const children = filter(node.children);
-        if (children.size) {
-          result.set(node.label, { ...node, children });
-        } else if (`${node.path} ${node.label}`.toLocaleLowerCase().includes(normalizedSearch)) {
-          result.set(node.label, node);
-        }
-      }
-      return result;
-    };
-    return filter(nodes);
-  }, [nodes, normalizedSearch]);
-  const searchExpanded = useMemo(() => {
-    const paths = new Set<string>();
-    const visit = (branch: Map<string, FileNode>) => {
-      for (const node of branch.values()) {
-        if (node.children) {
-          paths.add(node.path);
-          visit(node.children);
-        }
-      }
-    };
-    if (normalizedSearch) visit(filteredNodes);
-    return paths;
-  }, [filteredNodes, normalizedSearch]);
-  useEffect(() => {
-    if (!normalizedSearch) return;
-    setExpanded((current) => new Set([...current, ...searchExpanded]));
-  }, [normalizedSearch, searchExpanded]);
-  const openPaths = expanded;
   const visibleNodes = useMemo(() => {
     const map = new Map<string, FileNode>();
     const visit = (branch: Map<string, FileNode>) => {
@@ -136,9 +92,9 @@ function Tree({
         if (node.children) visit(node.children);
       }
     };
-    visit(filteredNodes);
+    visit(nodes);
     return map;
-  }, [filteredNodes]);
+  }, [nodes]);
   const visiblePaths = useMemo(() => {
     const paths: string[] = [];
     const visit = (branch: Map<string, FileNode>) => {
@@ -149,17 +105,13 @@ function Tree({
       );
       for (const node of sorted) {
         paths.push(node.path);
-        if (node.children && openPaths.has(node.path)) visit(node.children);
+        if (node.children && expanded.has(node.path)) visit(node.children);
       }
     };
-    visit(filteredNodes);
+    visit(nodes);
     return paths;
-  }, [filteredNodes, openPaths]);
-  const tabStop = visiblePaths.includes(focusedPath)
-    ? focusedPath
-    : visiblePaths.includes(selected)
-      ? selected
-      : visiblePaths[0] ?? "";
+  }, [expanded, nodes]);
+  const tabStop = focusedPath || (visiblePaths.includes(selected) ? selected : visiblePaths[0] ?? "");
 
   useEffect(() => {
     if (!focusedPath) return;
@@ -195,10 +147,10 @@ function Tree({
     else if (event.key === "End") focus(visiblePaths.at(-1));
     else if (event.key === "ArrowRight" && node?.children) {
       event.preventDefault();
-      if (!openPaths.has(path)) toggle(path);
+      if (!expanded.has(path)) toggle(path);
       else focus(visiblePaths[index + 1]);
     } else if (event.key === "ArrowLeft") {
-      if (node?.children && openPaths.has(path)) {
+      if (node?.children && expanded.has(path)) {
         event.preventDefault();
         toggle(path);
       } else {
@@ -218,7 +170,7 @@ function Tree({
     );
     return sorted.map((node, index) => {
       const isDirectory = Boolean(node.children);
-      const open = openPaths.has(node.path);
+      const open = expanded.has(node.path);
       return (
         <li key={node.path} role="none">
           <button
@@ -243,7 +195,7 @@ function Tree({
               {isDirectory ? (open ? "⌄" : "›") : ""}
             </span>
             <span className={`kataku-project-tree-mark${isDirectory ? " is-folder" : " is-file"}`} aria-hidden="true" />
-            <span className="kataku-project-tree-label" title={node.label}>{node.label}</span>
+            <span className="kataku-project-tree-label">{node.label}</span>
           </button>
           {isDirectory && open && (
             <ul role="group">{render(node.children!, level + 1)}</ul>
@@ -262,7 +214,7 @@ function Tree({
       aria-describedby="kataku-project-tree-help"
       onKeyDown={onTreeKeyDown}
     >
-      {render(filteredNodes, 1)}
+      {render(nodes, 1)}
     </ul>
   );
 }
@@ -319,7 +271,6 @@ export default function ProjectPanel({
 }) {
   const [tab, setTab] = useState<"preview" | "files" | "changes">("preview");
   const [selected, setSelected] = useState("");
-  const [fileSearch, setFileSearch] = useState("");
   const [source, setSource] = useState<{ path: string; content: string; revision: number } | null>(
     null,
   );
@@ -328,8 +279,6 @@ export default function ProjectPanel({
   const [fileAttempt, setFileAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
-  const [browserFullscreen, setBrowserFullscreen] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const requested = useRef("");
@@ -353,16 +302,9 @@ export default function ProjectPanel({
   const frameUrl = previewUrl && URL.canParse(previewUrl) ? new URL(previewUrl) : null;
   const isolated = frameUrl?.protocol === "https:" && frameUrl.origin !== window.location.origin;
   const expiresAt = project.previewExpiresAt;
-  const fullscreen = fallbackFullscreen || browserFullscreen;
 
   useEffect(() => {
     closeButton.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const update = () => setBrowserFullscreen(document.fullscreenElement === panel.current);
-    document.addEventListener("fullscreenchange", update);
-    return () => document.removeEventListener("fullscreenchange", update);
   }, []);
 
   useEffect(() => {
@@ -444,129 +386,102 @@ export default function ProjectPanel({
     }
   }
 
-  async function toggleFullscreen() {
-    setError("");
-    if (fallbackFullscreen) {
-      setFallbackFullscreen(false);
-      return;
-    }
-    if (document.fullscreenElement === panel.current) {
-      try {
-        await document.exitFullscreen();
-      } catch {
-        setFallbackFullscreen(true);
-      }
-      return;
-    }
-    try {
-      if (!document.fullscreenEnabled || !panel.current?.requestFullscreen) {
-        setFallbackFullscreen(true);
-        return;
-      }
-      await panel.current.requestFullscreen();
-    } catch {
-      setFallbackFullscreen(true);
-    }
-  }
-
   return (
     <aside
       id="coding-project-panel"
-      className={`coding-project-panel kataku-project-panel${fallbackFullscreen ? " is-fallback-fullscreen" : ""}`}
+      className="coding-project-panel kataku-project-panel"
       ref={panel}
       aria-label="Proyek"
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        if (fallbackFullscreen) {
-          event.preventDefault();
-          setFallbackFullscreen(false);
-        } else if (!document.fullscreenElement) {
-          close();
-        }
+        if (event.key === "Escape" && !document.fullscreenElement) close();
       }}
     >
       <header className="kataku-project-header">
-        <nav className="kataku-project-tabs" aria-label="Tampilan proyek">
-          {(
-            [
-              ["preview", "Preview", Monitor],
-              ["files", "File", Code2],
-              ["changes", "Perubahan", FileDiff],
-            ] as const
-          )
-            .filter(([id]) => id !== "preview" || project.previewSupported)
-            .map(([id, label, Icon]) => {
-              const active = id === "preview" ? preview : id === "changes" ? tab === id : !preview && tab !== "changes";
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="kataku-project-tab"
-                  aria-pressed={active}
-                  title={label}
-                  onClick={() => {
-                    setError("");
-                    setTab(id);
-                  }}
-                >
-                  <Icon size={16} aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-        </nav>
         <div className="kataku-project-identity">
-          <h2>{project.stack.label}</h2>
-          <span className={`kataku-project-build is-${buildState}`} title={buildLabel}>
+          <div>
+            <p className="kataku-project-kicker">Ruang proyek</p>
+            <h2>{project.stack.label}</h2>
+          </div>
+          <span className={`kataku-project-build is-${buildState}`}>
             <span className="kataku-project-build-dot" aria-hidden="true" />
-            <span className="visually-hidden">{buildLabel}</span>
+            {buildLabel}
           </span>
         </div>
-        <div className="kataku-project-actions" role="group" aria-label="Aksi proyek">
-          {preview && canBuild && !isolated && (
-            <button
-              type="button"
-              className="kataku-project-action"
-              title="Muat ulang"
-              disabled={sending || pending || buildState === "building"}
-              onClick={refresh}
-            >
-              <RotateCw size={16} aria-hidden="true" />
-              <span className="visually-hidden">Muat ulang</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="kataku-project-action"
-            title={fullscreen ? "Keluar dari layar penuh" : "Layar penuh"}
-            aria-label={fullscreen ? "Keluar dari layar penuh" : "Layar penuh"}
-            aria-pressed={fullscreen}
-            onClick={() => void toggleFullscreen()}
-          >
-            <Maximize2 size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="kataku-project-action"
-            title={downloading ? "Mengunduh…" : "Unduh ZIP"}
-            disabled={downloading || !project.files.length}
-            onClick={download}
-          >
-            <Download size={16} aria-hidden="true" />
-            <span className="visually-hidden">{downloading ? "Mengunduh…" : "Unduh ZIP"}</span>
-          </button>
-          <button
-            ref={closeButton}
-            type="button"
-            className="kataku-project-action"
-            title="Tutup panel proyek"
-            onClick={close}
-          >
-            <X size={16} aria-hidden="true" />
-            <span className="visually-hidden">Tutup panel proyek</span>
-          </button>
-        </div>
+        <button ref={closeButton} type="button" className="ghost small kataku-project-close" onClick={close}>
+          Tutup
+        </button>
       </header>
+      <nav className="kataku-project-tabs" aria-label="Tampilan proyek">
+        {project.previewSupported && (
+          <button
+            type="button"
+            className="kataku-project-tab"
+            aria-pressed={preview}
+            onClick={() => {
+              setError("");
+              setTab("preview");
+            }}
+          >
+            Preview
+          </button>
+        )}
+        <button
+          type="button"
+          className="kataku-project-tab"
+          aria-pressed={!preview && tab !== "changes"}
+          onClick={() => {
+            setError("");
+            setTab("files");
+          }}
+        >
+          File
+        </button>
+        <button
+          type="button"
+          className="kataku-project-tab"
+          aria-pressed={tab === "changes"}
+          onClick={() => {
+            setError("");
+            setTab("changes");
+          }}
+        >
+          Perubahan
+        </button>
+      </nav>
+      <div className="kataku-project-actions" aria-label="Aksi proyek">
+        {preview && canBuild && !isolated && (
+          <button
+            type="button"
+            className="ghost small kataku-project-action"
+            disabled={sending || pending || buildState === "building"}
+            onClick={refresh}
+          >
+            Muat ulang
+          </button>
+        )}
+        {document.fullscreenEnabled && (
+          <button
+            type="button"
+            className="ghost small kataku-project-action"
+            onClick={() => {
+              const action = document.fullscreenElement
+                ? document.exitFullscreen()
+                : panel.current?.requestFullscreen();
+              action?.catch(() => setError("Tampilan layar penuh gagal dibuka."));
+            }}
+          >
+            Layar penuh
+          </button>
+        )}
+        <button
+          type="button"
+          className="ghost small kataku-project-action"
+          disabled={downloading || !project.files.length}
+          onClick={download}
+        >
+          {downloading ? "Mengunduh…" : "Unduh ZIP"}
+        </button>
+      </div>
       {error && (
         <p className="coding-project-notice kataku-project-notice is-error" role="alert">
           {error}
@@ -598,7 +513,7 @@ export default function ProjectPanel({
               </p>
             )}
             {(pending || buildState === "building") && (
-              <p className={`coding-project-notice kataku-project-notice${isolated ? "" : " is-empty"}`} role="status">
+              <p className="coding-project-notice kataku-project-notice" role="status">
                 Menyiapkan preview…
               </p>
             )}
@@ -608,7 +523,7 @@ export default function ProjectPanel({
               </p>
             )}
             {!previewUrl && !pending && buildState === "idle" && (
-              <p className="coding-project-notice kataku-project-notice is-empty" role="status">
+              <p className="coding-project-notice kataku-project-notice" role="status">
                 {sending
                   ? "Agent sedang menyiapkan file proyek."
                   : canBuild
@@ -630,26 +545,11 @@ export default function ProjectPanel({
               <div className="coding-project-files kataku-project-files">
                 <nav className="coding-project-tree kataku-project-tree" aria-label="File proyek">
                   <div className="kataku-project-section-label">File proyek</div>
-                  <label className="kataku-project-search">
-                    <span className="visually-hidden">Cari file proyek</span>
-                    <input
-                      type="search"
-                      value={fileSearch}
-                      onChange={(event) => setFileSearch(event.currentTarget.value)}
-                      placeholder="Cari file"
-                    />
-                  </label>
                   <p id="kataku-project-tree-help" className="visually-hidden">
                     Gunakan tombol panah untuk berpindah. Panah kanan dan kiri membuka atau menutup folder.
                     Enter memilih file.
                   </p>
-                  {fileSearch.trim() && ![...project.files].some((path) =>
-                    path.toLocaleLowerCase().includes(fileSearch.trim().toLocaleLowerCase()),
-                  ) ? (
-                    <p className="kataku-project-search-empty" role="status">Tidak ada file yang cocok.</p>
-                  ) : (
-                    <Tree nodes={tree} selected={displayPath} select={setSelected} search={fileSearch} />
-                  )}
+                  <Tree nodes={tree} selected={displayPath} select={setSelected} />
                 </nav>
                 <section className="coding-project-source kataku-project-source" aria-label="Kode sumber">
                   <div className="kataku-project-source-head">
@@ -670,15 +570,14 @@ export default function ProjectPanel({
                           Coba lagi
                         </button>
                       </div>
+                    ) : highlighted !== null ? (
+                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
+                        <code>{highlighted}</code>
+                      </pre>
                     ) : (
-                      <div className="kataku-project-code">
-                        <pre className="kataku-project-lines" aria-hidden="true">
-                          {content!.replace(/\n$/, "").split("\n").map((_, index) => index + 1).join("\n")}
-                        </pre>
-                        <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
-                          <code>{highlighted ?? content}</code>
-                        </pre>
-                      </div>
+                      <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
+                        <code>{content}</code>
+                      </pre>
                     )}
                   </div>
                 </section>

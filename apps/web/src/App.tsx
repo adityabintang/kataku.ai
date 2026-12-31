@@ -1,7 +1,6 @@
 import { currentLiveAnswer, useLive } from "./CodingLive";
 import type { Agent } from "@kataku/shared-types";
 import {
-  PanelLeft,
   ArrowLeft,
   BookOpen,
   Check,
@@ -455,7 +454,6 @@ function Dashboard({
   const [githubOpen, setGithubOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const threadRequestRef = useRef(0);
   const [draftMode, setDraftMode] = useState<ChatMode>("plan");
   const [conversationModes, setConversationModes] = useState<Record<string, ChatMode>>({});
   const [reasoning, setReasoning] = useState<ReasoningEffort>("auto");
@@ -474,7 +472,7 @@ function Dashboard({
   const [projectPanelOpen, setProjectPanelOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [projectPanelWidth, setProjectPanelWidth] = useState(560);
+  const [projectPanelWidth, setProjectPanelWidth] = useState(420);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [convQuery, setConvQuery] = useState("");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
@@ -669,7 +667,6 @@ function Dashboard({
 
   const loadAgentData = useCallback(async (preferredConversation?: string) => {
     if (!agent) return;
-    const threadRequest = ++threadRequestRef.current;
     setLoadingData(true);
     try {
     const [c, ch, m, s, t, ar] = await Promise.all([
@@ -688,15 +685,21 @@ function Dashboard({
     setActiveRuns(ar.runs ?? []);
     const active = c.conversations.find((x: Any) => x.id === preferredConversation) ??
       c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
-    if (threadRequest === threadRequestRef.current) {
-      setActiveConvId(active?.id ?? null);
-      if (active) {
-        await refreshThread(active.id, threadRequest);
-      } else {
-        applyView({});
-        setShellApprovals([]);
-        setCodingRuns([]);
-      }
+    setActiveConvId(active?.id ?? null);
+    if (active) {
+      applyView(await api(`/api/conversations/${active.id}/messages`));
+      const sa = await api(`/api/conversations/${active.id}/shell-approvals`).catch(() => ({
+        approvals: [],
+      }));
+      setShellApprovals(sa.approvals ?? []);
+      const runs = await api(`/api/conversations/${active.id}/coding-runs`).catch(() => ({
+        runs: [],
+      }));
+      setCodingRuns(runs.runs ?? []);
+    } else {
+      applyView({});
+      setShellApprovals([]);
+      setCodingRuns([]);
     }
     if (ch.channels[0]) {
       const cu = await api(`/api/channels/${ch.channels[0].id}/users`).catch(() => ({
@@ -792,7 +795,6 @@ function Dashboard({
       if (!conversationId && !retry && content.trim() !== "/new") {
         const row = await api<{ id: string }>(`/api/agents/${agent.id}/chat-conversation`, { method: "POST", headers, body: JSON.stringify({ content }) });
         conversationId = row.id;
-        threadRequestRef.current += 1;
         setActiveConvId(conversationId);
         applyView({});
         setShellApprovals([]);
@@ -856,13 +858,12 @@ function Dashboard({
     }
   }
 
-  async function refreshThread(conversationId: string, request = ++threadRequestRef.current) {
+  async function refreshThread(conversationId: string) {
     const [view, approvals, runs] = await Promise.all([
       api(`/api/conversations/${conversationId}/messages`),
       api(`/api/conversations/${conversationId}/shell-approvals`).catch(() => ({ approvals: [] })),
       api(`/api/conversations/${conversationId}/coding-runs`).catch(() => ({ runs: [] })),
     ]);
-    if (request !== threadRequestRef.current) return;
     applyView(view);
     setShellApprovals(approvals.approvals ?? []);
     setCodingRuns(runs.runs ?? []);
@@ -871,11 +872,10 @@ function Dashboard({
   /** Switches version or restores a checkpoint. Both only change which messages are active. */
   async function changeThread(action: "branch" | "restore", messageId: string) {
     if (!activeConvId) return;
-    const threadRequest = threadRequestRef.current;
     setErr("");
     try {
       await api(`/api/conversations/${activeConvId}/${action}`, { method: "POST", body: JSON.stringify({ messageId }) });
-      await refreshThread(activeConvId, threadRequest);
+      await refreshThread(activeConvId);
       if (action === "restore") setShellNotice("Percakapan dipulihkan. File dan aksi yang sudah dijalankan tidak berubah.");
     } catch (e: any) {
       setErr(e.message);
@@ -883,15 +883,14 @@ function Dashboard({
   }
 
   async function openConversation(conversation: Any) {
-    const threadRequest = ++threadRequestRef.current;
     setReferences([]);
     setAttachments([]);
     setPickedSkill(null);
     setArtifactDialog(null);
     setInput("");
     setProjectPanelOpen(false);
+    await refreshThread(conversation.id);
     setActiveConvId(conversation.id);
-    await refreshThread(conversation.id, threadRequest);
     setMobileTab("chat");
   }
 
@@ -931,7 +930,6 @@ function Dashboard({
         const next = remaining[0];
         if (next) await openConversation(next);
         else {
-          threadRequestRef.current += 1;
           setActiveConvId(null);
           applyView({});
           setShellApprovals([]);
@@ -1299,7 +1297,7 @@ function Dashboard({
   );
   const maxProjectPanelWidth = Math.max(
     320,
-    viewportWidth - 56 - (sidebarOpen ? sidebarWidth + 24 : 0) - 280 - 24 - 8,
+    viewportWidth - 56 - (sidebarOpen ? sidebarWidth + 12 : 0) - 280 - 12 - 8,
   );
   const visibleProjectPanelWidth = Math.min(projectPanelWidth, maxProjectPanelWidth);
   const sidebarVisible = viewportWidth <= 760 ? mobileTab === "agents" : sidebarOpen;
@@ -1352,19 +1350,6 @@ function Dashboard({
         <span className="rail-logo" aria-hidden="true">
           <LogoMark focusable="false" />
         </span>
-        {!sidebarVisible && (
-          <button
-            type="button"
-            className="rail-sidebar-toggle"
-            aria-controls="workspace-sidebar"
-            aria-expanded={false}
-            aria-label="Tampilkan sidebar"
-            title="Tampilkan sidebar"
-            onClick={toggleSidebar}
-          >
-            <PanelLeft size={18} aria-hidden="true" />
-          </button>
-        )}
         <span className="rail-divider" aria-hidden="true" />
         {agents.map((a, i) => (
           <button
@@ -1407,18 +1392,6 @@ function Dashboard({
             onClick={() => openSettings()}
           >
             <ChevronDown size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="workspace-collapse"
-            aria-controls="workspace-sidebar"
-            aria-expanded={sidebarVisible}
-            aria-label="Tutup sidebar"
-            title="Tutup sidebar"
-            onClick={toggleSidebar}
-          >
-            <PanelLeft size={16} aria-hidden="true" />
-            <span>Tutup</span>
           </button>
         </div>
         <button
@@ -1792,6 +1765,15 @@ function Dashboard({
             <span>{project ? project.stack.label : standaloneId ? "Proyek standalone" : "Percakapan yang sama di dashboard dan Telegram"}</span>
           </p>
           <div className="chat-actions">
+            <button
+              type="button"
+              className="ghost small"
+              aria-controls="workspace-sidebar"
+              aria-expanded={sidebarVisible}
+              onClick={toggleSidebar}
+            >
+              {sidebarVisible ? "Tutup sidebar" : "Tampilkan sidebar"}
+            </button>
             {!project&&hasPatch&&!standaloneId&&(!previewEvent||previewEvent.payload.message)&&<button className="ghost small" disabled={recovering} onClick={recoverPreview}>{recovering?"Memulihkan…":"Pulihkan preview"}</button>}
             {project && (
               <button ref={projectButton} type="button" className="ghost small"

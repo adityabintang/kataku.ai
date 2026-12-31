@@ -213,7 +213,6 @@ export default function ChatThread(props: ThreadProps) {
               question={clarification.question}
               options={clarification.options}
               allowCustom={clarification.allowCustom}
-              backgroundKey={run.id}
               status={clarification.status}
               disabled={props.runActionId === run.id}
               onSubmit={(answer) => props.onAnswerClarification(run, answer)}

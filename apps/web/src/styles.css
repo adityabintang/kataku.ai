@@ -2079,7 +2079,7 @@ button.auth-submit {
 /* Dashboard */
 .layout {
   display: grid;
-  grid-template-columns: 56px minmax(200px, var(--sidebar-width, 248px)) 24px minmax(0, 1fr);
+  grid-template-columns: 56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   margin: 0 auto;
@@ -2092,7 +2092,7 @@ button.auth-submit {
   z-index: 4;
   display: grid;
   place-items: center;
-  min-width: 24px;
+  min-width: 12px;
   min-height: 0;
   padding: 0;
   border: 0;
@@ -2111,20 +2111,19 @@ button.auth-submit {
   left: 50%;
   width: 2px;
   content: "";
-  background: var(--color-border-strong);
+  background: transparent;
   transform: translateX(-50%);
 }
 
 .panel-resize-handle svg {
   position: relative;
   z-index: 1;
-  padding: 4px 1px;
-  width: 18px;
-  height: 40px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 8px;
-  background: var(--color-surface);
-  color: var(--color-ink-secondary);
+  padding: 3px 0;
+  width: 14px;
+  height: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-background);
 }
 
 .panel-resize-handle:hover::before,
@@ -2140,7 +2139,7 @@ button.auth-submit {
 
 .layout[data-project-open="true"] {
   grid-template-columns:
-    56px minmax(200px, var(--sidebar-width, 248px)) 24px minmax(280px, 1fr) 24px
+    56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(280px, 1fr) 12px
     minmax(320px, var(--project-panel-width, 420px));
   grid-template-rows: minmax(0, 1fr);
 }
@@ -2149,11 +2148,6 @@ button.auth-submit {
   grid-column: 6;
   width: auto !important;
   max-width: none;
-}
-
-.layout[data-project-open="true"] .chat {
-  container-name: chat-panel;
-  container-type: inline-size;
 }
 
 .coding-project-panel {
@@ -2185,7 +2179,7 @@ button.auth-submit {
   }
 
   .layout[data-sidebar-open="false"][data-project-open="true"] {
-    grid-template-columns: 56px minmax(280px, 1fr) 24px minmax(320px, var(--project-panel-width, 420px));
+    grid-template-columns: 56px minmax(280px, 1fr) 12px minmax(320px, var(--project-panel-width, 420px));
   }
 
   .layout[data-sidebar-open="false"][data-project-open="true"] .coding-project-panel {
@@ -2296,15 +2290,15 @@ button.auth-submit {
 .coding-project-source :is(.hljs-number, .hljs-title, .hljs-attr) { color: var(--color-info); }
 .coding-project-source :is(.hljs-comment, .hljs-quote) { color: var(--color-ink-secondary); }
 
-@media (min-width: 961px) {
+@media (min-width: 1101px) {
   .layout[data-project-open="true"] {
     grid-template-columns:
-      56px minmax(200px, var(--sidebar-width, 248px)) 24px minmax(280px, 1fr) 24px
+      56px minmax(200px, var(--sidebar-width, 248px)) 12px minmax(280px, 1fr) 12px
       minmax(320px, var(--project-panel-width, 420px));
   }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   .layout,
   .layout[data-project-open="true"] {
     grid-template-columns: 56px 248px minmax(0, 1fr);
@@ -2318,8 +2312,7 @@ button.auth-submit {
     display: none;
   }
 
-  .coding-project-panel,
-  .layout[data-project-open="true"] .coding-project-panel {
+  .coding-project-panel {
     grid-column: 3;
     grid-row: 1;
     width: 100% !important;
@@ -2328,7 +2321,7 @@ button.auth-submit {
 
 }
 
-@media (min-width: 761px) and (max-width: 960px) {
+@media (min-width: 761px) and (max-width: 1100px) {
   .layout[data-sidebar-open="false"],
   .layout[data-sidebar-open="false"][data-project-open="true"] {
     grid-template-columns: 56px minmax(0, 1fr);
@@ -2340,8 +2333,7 @@ button.auth-submit {
 }
 
 @media (max-width: 760px) {
-  .coding-project-panel,
-  .layout[data-project-open="true"] .coding-project-panel {
+  .coding-project-panel {
     grid-column: 1;
     border-inline-start: 0;
   }
@@ -2489,7 +2481,7 @@ button.auth-submit {
 
 .workspace-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 2px 4px;
 }
@@ -2497,9 +2489,9 @@ button.auth-submit {
 .workspace-switch {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
   padding: 0;
   border: 0;
   border-radius: var(--radius-s);
@@ -2508,56 +2500,13 @@ button.auth-submit {
   box-shadow: none;
 }
 
-.workspace-collapse {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 40px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-input);
-  background: var(--color-surface);
-  color: var(--color-ink-secondary);
-  box-shadow: none;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.workspace-collapse:hover {
-  background: var(--color-surface-muted);
-  color: var(--color-ink);
-}
-
 .workspace-switch:hover {
   background: var(--color-surface-muted);
   color: var(--color-ink);
 }
 
-.rail-sidebar-toggle {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-block: 2px;
-  padding: 0;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-input);
-  background: var(--color-surface);
-  color: var(--color-ink-secondary);
-  box-shadow: none;
-}
-
-.rail-sidebar-toggle:hover {
-  background: var(--color-accent-soft);
-  color: var(--color-accent-text);
-}
-
 .workspace-texts {
   display: grid;
-  flex: 1;
   gap: 1px;
   min-width: 0;
 }
@@ -2912,6 +2861,10 @@ button.item:hover:not(:disabled) {
   margin-left: auto;
 }
 
+.chat-actions [aria-controls="workspace-sidebar"] {
+  min-height: 44px;
+}
+
 .icon-button {
   display: grid;
   place-items: center;
@@ -2971,36 +2924,6 @@ button.item:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@container chat-panel (max-width: 380px) {
-  .chat header {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    padding: 8px 10px;
-  }
-
-  .chat-top-hint {
-    flex: 1 1 100%;
-    line-height: 1.35;
-  }
-
-  .chat-top-hint strong {
-    max-width: 44%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .chat-top-hint strong + span::before {
-    content: none;
-  }
-
-  .chat-actions {
-    width: 100%;
-    justify-content: flex-end;
-    gap: 2px;
-  }
 }
 
 .chat-sub {
@@ -4854,6 +4777,10 @@ button.suggestion svg {
     display: none;
   }
 
+  .chat-actions [aria-controls="workspace-sidebar"] {
+    display: none;
+  }
+
   .layout[data-mobile-tab="agents"] .chat,
 .layout[data-mobile-tab="chat"] .sidebar {
     display: none;
@@ -4956,8 +4883,3 @@ a.docs-action:active {
 }
 .coding-project-toolbar small { flex-basis: 100%; color: var(--color-ink-secondary); }
 .coding-project-toolbar a { color: var(--color-ink); padding: 8px; }
-
-/* The status badge already reserves room for the row actions. */
-.conv-row .conv-title:has(+ .conv-run-status) {
-  padding-inline-end: 0;
-}

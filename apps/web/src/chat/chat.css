@@ -452,49 +452,6 @@
   text-align: center;
 }
 
-@container chat-panel (max-width: 380px) {
-  .messages {
-    padding-inline: 12px;
-  }
-
-  .composer-wrap {
-    padding: 8px 10px 10px;
-    gap: 6px;
-  }
-
-  .composer {
-    gap: 8px;
-    padding: 10px;
-  }
-
-  .composer textarea {
-    font-size: 14px;
-  }
-
-  .ai-prompt-bar {
-    gap: 4px;
-  }
-
-  .ai-spacer {
-    display: none;
-  }
-
-  .ai-model {
-    max-width: 132px;
-  }
-
-  .ai-choice select {
-    max-width: 120px;
-    padding-inline: 6px;
-    font-size: 12px;
-  }
-
-  .composer-hint {
-    font-size: 11px;
-    text-align: start;
-  }
-}
-
 @media (max-width: 760px) {
   .composer-wrap {
     padding: 8px 12px 12px;

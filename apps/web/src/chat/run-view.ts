@@ -130,9 +130,6 @@ export function mergeEvents(stored: RunEvent[], live: RunEvent[]): Map<string, R
     const key = eventKey(event);
     if (!key) continue;
     const current = merged.get(key);
-    // An answered or skipped question stays decided, even if an older live copy still says pending.
-    const decided = current?.clarification && current.clarification.status !== "pending";
-    if (decided && event.clarification?.status === "pending" && event.toolCallId === current.toolCallId) continue;
     if (!current || event.at >= current.at) merged.set(key, event);
   }
   return merged;

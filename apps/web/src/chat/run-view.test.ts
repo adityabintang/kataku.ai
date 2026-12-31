@@ -51,18 +51,6 @@ test("the latest structured clarification replaces its pending copy", () => {
   expect(view.clarificationEvent?.clarification?.status).toBe("answered");
 });
 
-test("a skipped question is not reopened by its older live copy", () => {
-  const pending: RunEvent = {
-    type: "clarification",
-    toolCallId: "ask-1",
-    at: at(1),
-    clarification: { question: "Which platform?", options: [], allowCustom: true, status: "pending" },
-  };
-  const skipped: RunEvent = { ...pending, clarification: { ...pending.clarification!, status: "skipped" } };
-  const view = buildRunView({ id: "r", status: "cancelled", events: [skipped] }, [live(1, "activity", pending)]);
-  expect(view.clarificationEvent?.clarification?.status).toBe("skipped");
-});
-
 test("an unfinished step is running only while the run is, and never reported as done", () => {
   const events = [started("a", "file_read", 1), started("p", "update_plan", 2)];
   expect(buildRunView({ id: "r", status: "running", events }, []).steps.map((step) => step.status)).toEqual(["running"]);

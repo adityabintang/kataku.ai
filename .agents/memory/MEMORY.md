@@ -1,2 +1,1 @@
 - [Testing chat without provider keys](local-chat-testing.md) — throwaway Postgres plus a scripted OpenAI-compatible server via custom base URL; test both agent paths
-- [Workspace and question UX](workspace-panel-ux.md) — keep sidebar/resizing discoverable and background questions pending until answered, while allowing chat switching
