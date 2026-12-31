@@ -90,9 +90,11 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
     call: ToolCall,
     invoke: () => Promise<string>,
     capture?: () => ToolRecoveryState,
+    phase?: "approval-preview",
   ) {
     const key = operationKey(this.owner.id, decision, position);
     const signature = sha256(canonicalArguments(call.arguments));
+    const preview = phase === "approval-preview" && call.name === "apply_patch";
     const execution = await this.owned(async (tx) => {
       const [row] = await tx`SELECT id,step_number,encrypted_decision FROM agent_run_decisions
         WHERE id=${decision.id} AND run_id=${this.owner.id} AND status='pending'`;
@@ -113,7 +115,7 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
         );
       }
       const [existing] =
-        await tx`SELECT id,tool_name,arguments_hash,status,encrypted_result FROM agent_tool_executions
+        await tx`SELECT id,tool_name,arguments_hash,status,encrypted_result,error_code FROM agent_tool_executions
         WHERE run_id=${this.owner.id} AND organization_id=${this.owner.organizationId}
           AND user_id=${this.owner.userId} AND operation_key=${key}`;
       if (existing) {
@@ -123,6 +125,18 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
             "Ledger tool name or argument hash does not match the stored operation.",
           );
         }
+        // Only a fenced reservation, or a read-only preview without a committed
+        // proposal, can re-enter dispatch. Never infer this from missing receipts alone.
+        if (existing.status === "pending")
+          return { id: Number(existing.id), created: true };
+        if (preview && existing.error_code?.startsWith("patch_preview:") &&
+            existing.error_code !== `patch_preview:${this.owner.leaseVersion}`) {
+          const [reset] = await tx`UPDATE agent_tool_executions e SET status='pending',error_code=NULL
+            WHERE e.id=${existing.id} AND e.status IN ('running','uncertain')
+              AND NOT EXISTS (SELECT 1 FROM agent_operation_receipts WHERE execution_id=e.id)
+            RETURNING id`;
+          if (reset) return { id: Number(existing.id), created: true };
+        }
         return {
           id: Number(existing.id),
           status: existing.status as string,
@@ -131,8 +145,8 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
         };
       }
       const [created] =
-        await tx`INSERT INTO agent_tool_executions(organization_id,user_id,run_id,tool_call_id,operation_key,tool_name,arguments_hash,status,started_at)
-        VALUES(${this.owner.organizationId},${this.owner.userId},${this.owner.id},${call.id},${key},${call.name},${signature},'running',now()) RETURNING id`;
+        await tx`INSERT INTO agent_tool_executions(organization_id,user_id,run_id,tool_call_id,operation_key,tool_name,arguments_hash,status,started_at,error_code)
+        VALUES(${this.owner.organizationId},${this.owner.userId},${this.owner.id},${call.id},${key},${call.name},${signature},'pending',now(),NULL) RETURNING id`;
       return { id: Number(created.id), status: "running", encryptedResult: null, created: true };
     });
     if (!execution.created) {
@@ -184,6 +198,11 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
           });
           return { ...reconciled, replayed: true };
         }
+        if (call.name === "apply_patch" && receipts.length)
+          await this.owned(async (tx) => {
+            await tx`UPDATE agent_tool_executions SET error_code='patch_conflict'
+              WHERE id=${execution.id} AND status IN ('running','uncertain')`;
+          });
       }
       throw new RunRecoveryPause(
         "operation_uncertain",
@@ -191,14 +210,21 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
       );
     }
     // Check current ownership again after the reservation and immediately before dispatch.
-    await this.owned(async () => undefined);
+    await this.owned(async (tx) => {
+      const [claimed] = await tx`UPDATE agent_tool_executions
+        SET status='running',error_code=${preview ? `patch_preview:${this.owner.leaseVersion}` : null}
+        WHERE id=${execution.id} AND status='pending' RETURNING id`;
+      if (!claimed) throw new RunRecoveryPause("operation_uncertain", "Operation already claimed.");
+    });
     let output: string;
     try {
       output = await withOperationContext(
         { owner: this.owner, key, executionId: execution.id, call },
         invoke,
       );
-      if (ambiguousMutationResult(call, output)) {
+      // The workspace preview cannot apply files. Let the model see a failed
+      // preview through the normal cached tool result instead of pausing forever.
+      if (!preview && ambiguousMutationResult(call, output)) {
         throw new RunRecoveryPause(
           "operation_uncertain",
           "Mutation returned an ambiguous transport result.",
@@ -206,7 +232,7 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
       }
     } catch {
       await this.owned(async (tx) => {
-        await tx`UPDATE agent_tool_executions SET status='uncertain',error_code='tool_exception'
+        await tx`UPDATE agent_tool_executions SET status='uncertain',error_code=COALESCE(error_code,'tool_exception')
         WHERE id=${execution.id} AND run_id=${this.owner.id}
           AND organization_id=${this.owner.organizationId} AND user_id=${this.owner.userId}`;
       });
@@ -218,7 +244,7 @@ export class PostgresRunDecisionStore implements RunDecisionStore {
     const recoveryState = capture?.();
     await this.owned(async (tx) => {
       const [updated] =
-        await tx`UPDATE agent_tool_executions SET status='completed',encrypted_result=${encryptSecret(JSON.stringify({ output, recoveryState }))},completed_at=now()
+        await tx`UPDATE agent_tool_executions SET status='completed',error_code=NULL,encrypted_result=${encryptSecret(JSON.stringify({ output, recoveryState }))},completed_at=now()
         WHERE id=${execution.id} AND run_id=${this.owner.id}
           AND organization_id=${this.owner.organizationId} AND user_id=${this.owner.userId}
           AND status='running' RETURNING id`;

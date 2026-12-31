@@ -105,6 +105,7 @@ try {
       }
       if (userText === "Forbidden fixture") {
         forbiddenAttempts++;
+        if (forbiddenAttempts === 2) return { content: "Retry completed.", toolCalls: [] };
         throw new Error("Provider error 403: forbidden fixture credential");
       }
       if (system.includes("agent spesialis")) {
@@ -299,6 +300,17 @@ try {
   assert.equal((await finished(forbidden.runId)).status, "failed");
   assert.equal(forbiddenAttempts, 1);
   assert.equal((await sql`SELECT seq FROM coding_run_events WHERE run_id=${forbidden.runId} AND kind='run.retrying'`).length, 0);
+  const failedPrompt = (await view(forbidden.conversationId)).messages[0].id;
+  const retried = await chat({
+    mode: "agent", conversationId: forbidden.conversationId, content: "/retry", retryMessageId: failedPrompt,
+  });
+  assert.equal((await finished(retried.runId)).status, "completed");
+  const timeline = await json(`/api/conversations/${forbidden.conversationId}/coding-runs`);
+  assert.deepEqual(timeline.runs.map((run: any) => run.id), [retried.runId]);
+  const previous = await json(`/api/coding-runs/${forbidden.runId}`);
+  assert.equal(previous.status, "failed");
+  assert.equal(previous.canResume, false);
+  assert.equal((await request(`/api/coding-runs/${forbidden.runId}/resume`, {})).status, 409);
   if (agentRuntimeConfig.runtime === "openai-agents") {
     const { PostgresRunDecisionStore } = await import("./agent-runtime/postgres-decisions");
     const complete = PostgresRunDecisionStore.prototype.complete;

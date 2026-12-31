@@ -28,7 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, getOrgId, setOrgId } from "./api";
 import Brand from "./Brand";
 import Docs from "./Docs";
@@ -451,6 +451,10 @@ function Dashboard({
   const [skillQuery, setSkillQuery] = useState("");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const currentConversation = useRef(activeConvId);
+  const viewVersion = useRef(0);
+  const threadRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => threadRequest.current?.abort(), []);
+  const selectionKey = `kataku_thread:${user.id}:${orgId}:${agent?.id}`;
   useEffect(() => { currentConversation.current = activeConvId; }, [activeConvId]);
   const [draftMode, setDraftMode] = useState<ChatMode>("plan");
   const [conversationModes, setConversationModes] = useState<Record<string, ChatMode>>({});
@@ -460,7 +464,7 @@ function Dashboard({
   const [artifactDialog, setArtifactDialog] = useState<"picker" | Artifact | null>(null);
   const artifactTrigger = useRef<HTMLElement | null>(null);
   const selectionScope = useRef("");
-  selectionScope.current = `${orgId}:${agent?.id ?? ""}:${activeConvId ?? ""}`;
+  selectionScope.current = `${orgId}:${agent?.id ?? ""}:${activeConvId ?? ""}:${viewVersion.current}`;
   const modeKey = activeConvId ? `kataku_chat_mode:${user.id}:${orgId}:${activeConvId}` : null;
   const serverMode = convs.find((item) => item.id === activeConvId)?.mode;
   const storedMode = modeKey ? conversationModes[modeKey] ?? localStorage.getItem(modeKey) : null;
@@ -501,8 +505,8 @@ function Dashboard({
   const standaloneId = convs.some((c) => c.id === activeConvId && c.projectMode === "standalone")
     ? activeConvId : null;
   const live = useLive(activeConvId, orgId);
-  const liveAnswer = currentLiveAnswer(live);
-  const finalMessageId = [...live].reverse().find((event) => event.kind.startsWith("run.") && event.payload.messageId)?.payload.messageId;
+  const liveAnswer = useMemo(() => currentLiveAnswer(live), [live]);
+  const finalMessageId = useMemo(() => [...live].reverse().find((event) => event.kind.startsWith("run.") && event.payload.messageId)?.payload.messageId, [live]);
   const missingFinalMessage = finalMessageId && !msgs.some((message) => message.id === finalMessageId);
   useEffect(() => {
     if (!activeConvId || !missingFinalMessage || sending || decidingId) return;
@@ -512,7 +516,7 @@ function Dashboard({
       .catch(() => undefined);
     return () => controller.abort();
   }, [activeConvId, missingFinalMessage, finalMessageId, sending, decidingId, orgId]);
-  const previewEvent=[...live].reverse().find(e=>e.kind.startsWith("preview."));
+  const previewEvent = useMemo(() => [...live].reverse().find(e => e.kind.startsWith("preview.")), [live]);
   const hasPatch=shellApprovals.some(a=>a.conversationId===activeConvId&&a.toolName==="apply_patch"&&a.status==="executed");
   const [available,setAvailable]=useState("");
   useEffect(()=>{
@@ -655,6 +659,7 @@ function Dashboard({
 
   const loadAgentData = useCallback(async (preferredConversation?: string) => {
     if (!agent) return;
+    const version = viewVersion.current;
     setLoadingData(true);
     try {
     const [c, ch, m, s, t, ar] = await Promise.all([
@@ -671,23 +676,18 @@ function Dashboard({
     setSkills(s.skills);
     setTasks(t.tasks);
     setActiveRuns(ar.runs ?? []);
-    const active = c.conversations.find((x: Any) => x.id === preferredConversation) ??
-      c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
-    setActiveConvId(active?.id ?? null);
-    if (active) {
-      applyView(await api(`/api/conversations/${active.id}/messages`));
-      const sa = await api(`/api/conversations/${active.id}/shell-approvals`).catch(() => ({
-        approvals: [],
-      }));
-      setShellApprovals(sa.approvals ?? []);
-      const runs = await api(`/api/conversations/${active.id}/coding-runs`).catch(() => ({
-        runs: [],
-      }));
-      setCodingRuns(runs.runs ?? []);
-    } else {
-      applyView({});
-      setShellApprovals([]);
-      setCodingRuns([]);
+    if (version === viewVersion.current) {
+      const selected = preferredConversation ?? sessionStorage.getItem(selectionKey);
+      const active = selected === "draft" ? null :
+        c.conversations.find((x: Any) => x.id === selected) ??
+        c.conversations.find((x: Any) => x.status === "active") ?? c.conversations[0];
+      setActiveConvId(active?.id ?? null);
+      if (active) await refreshThread(active.id, version);
+      else {
+        applyView({});
+        setShellApprovals([]);
+        setCodingRuns([]);
+      }
     }
     if (ch.channels[0]) {
       const cu = await api(`/api/channels/${ch.channels[0].id}/users`).catch(() => ({
@@ -698,8 +698,11 @@ function Dashboard({
     } finally {
       setLoadingData(false);
     }
-  }, [agent]);
+  }, [agent, selectionKey]);
   useEffect(() => {
+    threadRequest.current?.abort();
+    viewVersion.current++;
+    setSending(false);
     setAttachments([]);
     setReferences([]);
     setArtifactDialog(null);
@@ -729,6 +732,11 @@ function Dashboard({
     version: { retryMessageId?: string; editMessageId?: string; mode?: ChatMode } = {},
   ) {
     if (!agent) return;
+    if (!version.editMessageId && !version.retryMessageId && (text ?? input).trim() === "/new") {
+      startNewChat();
+      return;
+    }
+    const selection = viewVersion.current;
     const retry = Boolean(version.retryMessageId);
     const composed = text === undefined && !retry;
     const ready = attachments.filter((a) => a.status === "siap");
@@ -767,7 +775,7 @@ function Dashboard({
     }
     let conversationId = hasRepository && standaloneId ? null : activeConvId;
     const temporaryId = crypto.randomUUID();
-    const mode = content.trim() === "/new" ? "plan" : version.mode ?? chatMode;
+    const mode = version.mode ?? chatMode;
     const headers = { "X-Organization-Id": orgId, "Idempotency-Key": temporaryId };
     setErr("");
     setSending(true);
@@ -780,27 +788,33 @@ function Dashboard({
       setPickedSkill(null);
     }
     try {
-      if (!conversationId && !retry && content.trim() !== "/new") {
+      if (!conversationId && !retry) {
         const row = await api<{ id: string }>(`/api/agents/${agent.id}/chat-conversation`, { method: "POST", headers, body: JSON.stringify({ content }) });
         conversationId = row.id;
-        setActiveConvId(conversationId);
-        applyView({});
-        setShellApprovals([]);
-        setCodingRuns([]);
+        if (selection === viewVersion.current) {
+          sessionStorage.setItem(selectionKey, row.id);
+          localStorage.setItem(`kataku_chat_mode:${user.id}:${orgId}:${row.id}`, mode);
+          setActiveConvId(conversationId);
+          applyView({});
+          setShellApprovals([]);
+          setCodingRuns([]);
+        }
         setConvs((current) => [{ id: conversationId, mode, status: "active", title: content.slice(0, 60) }, ...current]);
       }
       const temporary = { id: temporaryId, role: "user", content, mode, references: turnReferences, createdAt: new Date().toISOString() };
-      setContinuation(null);
-      setMsgs((current) => {
-        const at = current.findIndex((message) => message.id === (version.retryMessageId ?? version.editMessageId));
-        if (at < 0) return retry ? current : [...current, temporary];
-        // A retry keeps the question and drops the old answer; an edit replaces the question.
-        if (version.editMessageId) return [...current.slice(0, at), temporary];
-        let question = at;
-        while (question >= 0 && current[question].role !== "user") question--;
-        return current.slice(0, question + 1);
-      });
-      if (content.trim() !== "/new") setAnchorToken((token) => token + 1);
+      if (selection === viewVersion.current) {
+        setContinuation(null);
+        setMsgs((current) => {
+          const at = current.findIndex((message) => message.id === (version.retryMessageId ?? version.editMessageId));
+          if (at < 0) return retry ? current : [...current, temporary];
+          // A retry keeps the question and drops the old answer; an edit replaces the question.
+          if (version.editMessageId) return [...current.slice(0, at), temporary];
+          let question = at;
+          while (question >= 0 && current[question].role !== "user") question--;
+          return current.slice(0, question + 1);
+        });
+        setAnchorToken((token) => token + 1);
+      }
       const result = await api("/api/chat", {
         method: "POST",
         headers,
@@ -813,12 +827,7 @@ function Dashboard({
           reasoningEffort: reasoning,
         }),
       });
-      if (content.trim() === "/new") {
-        setInput("");
-        setAttachments([]);
-        setReferences([]);
-        setPickedSkill(null);
-      }
+      if (selection !== viewVersion.current) return;
       if (["queued", "retrying"].includes(result.status) && result.runId && result.conversationId) {
         const queuedRun: CodingRun = {
           id: result.runId,
@@ -833,6 +842,7 @@ function Dashboard({
       }
       await loadAgentData(result.conversationId ?? result.conversation.id);
     } catch (e: any) {
+      if (selection !== viewVersion.current) return;
       setMsgs((current) => current.filter((message) => message.id !== temporaryId));
       if (composed) {
         setInput((current) => current || draftState.input);
@@ -843,16 +853,17 @@ function Dashboard({
       if (conversationId && (retry || version.editMessageId)) await refreshThread(conversationId).catch(() => undefined);
       setErr(e.message);
     } finally {
-      setSending(false);
+      if (selection === viewVersion.current) setSending(false);
     }
   }
 
-  async function refreshThread(conversationId: string) {
+  async function refreshThread(conversationId: string, version = viewVersion.current, signal?: AbortSignal) {
     const [view, approvals, runs] = await Promise.all([
-      api(`/api/conversations/${conversationId}/messages`),
-      api(`/api/conversations/${conversationId}/shell-approvals`).catch(() => ({ approvals: [] })),
-      api(`/api/conversations/${conversationId}/coding-runs`).catch(() => ({ runs: [] })),
+      api(`/api/conversations/${conversationId}/messages`, { signal }),
+      api(`/api/conversations/${conversationId}/shell-approvals`, { signal }).catch(() => ({ approvals: [] })),
+      api(`/api/conversations/${conversationId}/coding-runs`, { signal }).catch(() => ({ runs: [] })),
     ]);
+    if (signal?.aborted || version !== viewVersion.current) return;
     applyView(view);
     setShellApprovals(approvals.approvals ?? []);
     setCodingRuns(runs.runs ?? []);
@@ -864,6 +875,7 @@ function Dashboard({
     setErr("");
     try {
       await api(`/api/conversations/${activeConvId}/${action}`, { method: "POST", body: JSON.stringify({ messageId }) });
+      if (currentConversation.current !== activeConvId) return;
       await refreshThread(activeConvId);
       if (action === "restore") setShellNotice("Percakapan dipulihkan. File dan aksi yang sudah dijalankan tidak berubah.");
     } catch (e: any) {
@@ -871,16 +883,47 @@ function Dashboard({
     }
   }
 
-  async function openConversation(conversation: Any) {
+  function selectThread(id: string | null) {
+    threadRequest.current?.abort();
+    viewVersion.current++;
+    currentConversation.current = id;
+    sessionStorage.setItem(selectionKey, id ?? "draft");
+    setActiveConvId(id);
+    setSending(false);
+    setLoadingData(false);
+    setErr("");
+    setShellNotice("");
+    applyView({});
+    setCodingRuns([]);
+    setShellApprovals([]);
     setReferences([]);
     setAttachments([]);
     setPickedSkill(null);
     setArtifactDialog(null);
     setInput("");
     setProjectPanelOpen(false);
-    await refreshThread(conversation.id);
-    setActiveConvId(conversation.id);
     setMobileTab("chat");
+  }
+
+  function startNewChat() {
+    setDraftMode(chatMode);
+    selectThread(null);
+  }
+
+  async function openConversation(conversation: Any) {
+    if (conversation.id === currentConversation.current) return;
+    selectThread(conversation.id);
+    const controller = new AbortController();
+    threadRequest.current = controller;
+    const version = viewVersion.current;
+    setLoadingData(true);
+    try {
+      await refreshThread(conversation.id, version, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted && version === viewVersion.current) setErr((error as Error).message);
+    } finally {
+      if (version === viewVersion.current) setLoadingData(false);
+    }
   }
 
   async function renameConversation(conversation: Any) {
@@ -940,6 +983,7 @@ function Dashboard({
         method: "POST",
         body: JSON.stringify({ decision,baseVersion:approval.baseVersion }),
       });
+      if (currentConversation.current !== approval.conversationId) return;
       setShellApprovals((p) => p.map((a) => (a.id === approval.id ? d.approval : a)));
       setShellNotice(
         decision === "approved"
@@ -948,6 +992,7 @@ function Dashboard({
       );
       await loadAgentData(approval.conversationId);
     } catch (e: any) {
+      if (currentConversation.current !== approval.conversationId) return;
       setErr(e.message);
       await loadAgentData(approval.conversationId);
     } finally {
@@ -1205,7 +1250,7 @@ function Dashboard({
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "0" && agent && !settingsOpen) {
         e.preventDefault();
-        send("/new");
+        startNewChat();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -1218,7 +1263,7 @@ function Dashboard({
   const busy = sending || hasRunningRun;
   const draft = !busy || (liveAnswer?.messageId && msgs.some((message) => message.id === liveAnswer.messageId))
     ? "" : liveAnswer?.text ?? "";
-  const usage = latestUsage(codingRuns, live);
+  const usage = useMemo(() => latestUsage(codingRuns, live), [codingRuns, live]);
 
   useEffect(() => {
     if (!activeConvId || (!sending && !hasRunningRun && !decidingId)) return;
@@ -1236,7 +1281,7 @@ function Dashboard({
         })
         .catch(() => {});
       api(`/api/conversations/${activeConvId}/shell-approvals`,{signal:controller.signal})
-        .then((d) => setShellApprovals(d.approvals ?? []))
+        .then((d) => { if (!controller.signal.aborted) setShellApprovals(d.approvals ?? []); })
         .catch(() => {});
     }, 1000);
     return () => {controller.abort();clearInterval(timer)};
@@ -1393,7 +1438,7 @@ function Dashboard({
           type="button"
           className="new-chat"
           disabled={!agent}
-          onClick={() => send("/new")}
+          onClick={startNewChat}
         >
           <Plus size={16} aria-hidden="true" /> Chat baru
           <span className="new-chat-keys" aria-hidden="true">

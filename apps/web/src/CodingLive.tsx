@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { FileTree } from "./chat/outputs";
 import { mergeChanges } from "./chat/run-view";
+import { createEventBatch } from "./live-event-batch";
 
 export type Change = {
   path: string;
@@ -52,6 +53,8 @@ export function currentLiveAnswer(events: LiveEvent[]) {
   }
   return { runId, text, messageId: undefined };
 }
+const EMPTY_EVENTS: LiveEvent[] = [];
+
 export function useLive(id: string | null, org: string) {
   const [state, set] = useState<{ id: string; org: string; events: LiveEvent[] }>({
     id: "",
@@ -64,6 +67,11 @@ export function useLive(id: string | null, org: string) {
     const signal = controller.signal;
     let cursor = "0";
     set({ id, org, events: [] });
+    const batch = createEventBatch<LiveEvent>((events) => {
+      if (signal.aborted) return;
+      set((prev) => prev.id === id && prev.org === org
+        ? { ...prev, events: [...prev.events, ...events] } : prev);
+    });
     const add = (event: LiveEvent) => {
       const sequence = eventSequence(event.id);
       const current = eventSequence(cursor);
@@ -71,9 +79,7 @@ export function useLive(id: string | null, org: string) {
       // abort the stream loop or move the cursor backwards.
       if (signal.aborted || sequence === null || current === null || sequence <= current) return;
       cursor = event.id;
-      set((prev) =>
-        prev.id === id && prev.org === org ? { ...prev, events: [...prev.events, event] } : prev,
-      );
+      batch.add(event);
     };
     async function connect() {
       const base = "/api/conversations/" + id + "/coding-stream?after=";
@@ -117,9 +123,9 @@ export function useLive(id: string | null, org: string) {
       }
     }
     void connect();
-    return () => controller.abort();
+    return () => { batch.dispose(); controller.abort(); };
   }, [id, org]);
-  return state.id === id && state.org === org ? state.events : [];
+  return state.id === id && state.org === org ? state.events : EMPTY_EVENTS;
 }
 
 export function ApprovalDiff({

@@ -2252,18 +2252,18 @@ button.auth-submit {
   border-top: 1px solid var(--color-border);
 }
 
-.coding-project-source p,
-.coding-project-source pre {
+.coding-project-source > p,
+.coding-project-source > pre {
   margin: 0;
   padding: 8px 16px;
   font: 13px/1.5 var(--font-mono);
 }
 
-.coding-project-source p {
+.coding-project-source > p {
   overflow-wrap: anywhere;
 }
 
-.coding-project-source pre {
+.coding-project-source > pre {
   overflow: auto;
   background: var(--color-background);
 }
@@ -3050,7 +3050,7 @@ button.artifact-row {
 .artifact-dialog-body p { margin: 8px 0; font-size: 14px; }
 .artifact-dialog-body .artifact-error { color: var(--color-error); }
 
-.artifact-dialog-body pre {
+.artifact-dialog-body > pre {
   margin: 4px 0 0;
   padding: 12px;
   font-size: 13px;

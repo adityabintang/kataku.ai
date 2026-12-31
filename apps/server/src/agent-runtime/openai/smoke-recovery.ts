@@ -39,6 +39,7 @@ try {
   const {
     enqueuePersistentRun,
     claimReadyRun,
+    renewLease,
     saveCheckpoint,
     loadLatestCheckpoint,
     finishRun,
@@ -296,6 +297,86 @@ try {
     await finishRun({ run: stableRun, status: "completed", reason: "stable identity verified" }),
   );
 
+  // An older provider batch selected both a standalone project and a workspace.
+  // On restart the first effect is already committed and neither tool is enabled.
+  const setupCalls = ["update_plan", "update_todos", "start_project", "workspace_create"]
+    .map((name) => ({ name, id: randomUUID(), arguments: {} }));
+  const setupRun = await newRun("mixed setup recovery");
+  const setupStore = new PostgresRunDecisionStore(setupRun);
+  const setupDecision = await setupStore.save({ content: "", toolCalls: setupCalls }, initial.messages);
+  for (const [index, call] of setupCalls.slice(0, 3).entries())
+    await setupStore.execute(setupDecision, index, call, async () => JSON.stringify({ ok: true }));
+  assert.ok(await finishRun({ run: setupRun, status: "failed", reason: "tool lookup" }));
+  assert.ok(await resumeRun({ ...scope, runId: setupRun.id }));
+  const setupOwner = await claimReadyRun("setup-replacement", 60_000);
+  assert.equal(setupOwner?.id, setupRun.id);
+  const setupProvider = scriptedProvider([{ content: "Project ready", toolCalls: [] }]);
+  let extraDispatches = 0;
+  const setupResult = await runtime.run({
+    ...common,
+    executionContext: { ...scope, runId: setupRun.id },
+    messages: initial.messages,
+    provider: setupProvider.provider,
+    decisionStore: new PostgresRunDecisionStore(setupOwner!),
+    tools: setupCalls.map(({ name }) => ({ ...tools[0]!, name })),
+    isToolEnabled: (name) => name.startsWith("update_"),
+    runTool: async () => { extraDispatches++; return "unsafe"; },
+  });
+  assert.equal(setupResult.status, "completed", setupResult.content);
+  assert.equal(extraDispatches, 0);
+  assert.equal(setupProvider.requests.length, 1);
+  assert.ok(setupProvider.requests[0]!.messages.at(-1)?.content.includes("tool_unavailable"));
+  assert.ok(setupProvider.requests[0]!.tools.every((tool) => tool.name.startsWith("update_")));
+  assert.ok(await finishRun({ run: setupOwner!, status: "completed", reason: "setup recovered" }));
+
+  // A persisted malformed patch must resolve as invalid_input, then a corrected
+  // call must still enter the normal approval path with its own operation key.
+  const { CODING_TOOLS } = await import("../../coding/tools");
+  const invalidRun = await newRun("malformed patch replay");
+  const invalidStore = new PostgresRunDecisionStore(invalidRun);
+  const malformed = {
+    id: "bad-patch", name: "apply_patch",
+    arguments: { path: "file.txt", ops: [
+      { oldText: "a", newText: "b" }, { oldText: "c", newText: "d" },
+    ] },
+  };
+  await invalidStore.save({ content: "", toolCalls: [malformed] }, initial.messages);
+  const corrected = {
+    id: "fixed-patch", name: "apply_patch",
+    arguments: { ops: malformed.arguments.ops.map(op => ({ type: "replace", path: "file.txt", ...op })) },
+  };
+  const repairProvider = scriptedProvider([
+    { content: "", toolCalls: [corrected] },
+    { content: "Review unavailable.", toolCalls: [] },
+  ]);
+  const proposals: string[] = [];
+  let mutations = 0;
+  const repaired = await runtime.run({
+    ...common,
+    executionContext: { ...scope, runId: invalidRun.id },
+    messages: initial.messages,
+    provider: repairProvider.provider,
+    decisionStore: new PostgresRunDecisionStore(invalidRun),
+    tools: CODING_TOOLS.filter(tool => tool.name === "apply_patch"),
+    approvalBridge: {
+      requiresApproval: () => true,
+      prepare: async call => {
+        proposals.push(call.id);
+        return JSON.stringify({ ok: false, error: { code: "not_found" } });
+      },
+      resolve: async () => "pending",
+    },
+    runTool: async () => { mutations++; return "unsafe"; },
+  });
+  assert.equal(repaired.status, "completed", repaired.content);
+  const rejection = repairProvider.requests[0]!.messages.at(-1)!;
+  assert.equal(rejection.toolCallId, malformed.id);
+  assert.equal(JSON.parse(rejection.content).error.code, "invalid_input");
+  assert.deepEqual(proposals, [corrected.id]);
+  assert.equal(mutations, 0);
+  assert.equal(await invalidStore.loadPending(), null);
+  assert.ok(await finishRun({ run: invalidRun, status: "completed", reason: "patch corrected" }));
+
   // A lost result after a real PostgreSQL effect is ambiguous and must not trigger another mutation/model call.
   await sql`CREATE TABLE fixture_side_effects(run_id uuid NOT NULL)`;
   const ambiguousRun = await newRun("ambiguous effect");
@@ -341,6 +422,43 @@ try {
   );
   assert.ok(await finishRun({ run: ambiguousRun, status: "paused", reason: paused.stopReason! }));
 
+  for (let i = 0; i < 3; i++)
+    assert.equal(await resumeRun({ ...scope, runId: ambiguousRun.id }), false);
+  assert.equal((await sql`SELECT seq FROM coding_run_events
+    WHERE run_id=${ambiguousRun.id} AND kind='run.resumed'`).length, 0);
+
+  const previewRun = await newRun("long patch preview");
+  const previewStore = new PostgresRunDecisionStore(previewRun);
+  const previewDecision = await previewStore.save(
+    { content: "", toolCalls: [ambiguousCall] }, initial.messages,
+  );
+  await assert.rejects(previewStore.execute(previewDecision, 0, ambiguousCall, async () => {
+    // Exercise a short controlled lease across a longer preview.
+    for (let i = 0; i < 5; i++) {
+      assert.ok(await renewLease(previewRun, 1000));
+      await Bun.sleep(300);
+    }
+    assert.ok(await saveCheckpoint(previewRun, initial));
+    throw new Error("preview disconnected before proposal");
+  }, undefined, "approval-preview"), /definitive result/);
+  assert.ok(await finishRun({ run: previewRun, status: "paused", reason: "operation_uncertain" }));
+  assert.ok(await resumeRun({ ...scope, runId: previewRun.id }));
+  const previewOwner = await claimReadyRun("preview-replacement", 60_000);
+  assert.equal(previewOwner?.id, previewRun.id);
+  const resumedPreview = new PostgresRunDecisionStore(previewOwner!);
+  await assert.rejects(resumedPreview.execute(previewDecision, 0, ambiguousCall,
+    async () => assert.fail("preview must not authorize a mutation")), /reconciliation/);
+  const previewError = JSON.stringify({ ok: false, error: { code: "backend_error" } });
+  const prepared = await resumedPreview.execute(previewDecision, 0, ambiguousCall,
+    async () => previewError, undefined, "approval-preview");
+  assert.equal(prepared.output, previewError);
+  const cached = await resumedPreview.execute(previewDecision, 0, ambiguousCall,
+    async () => assert.fail("failed preview must not apply files"));
+  assert.equal(cached.replayed, true);
+  assert.equal(cached.output, previewError);
+  await resumedPreview.complete(previewDecision);
+  assert.ok(await finishRun({ run: previewOwner!, status: "completed", reason: "preview checked" }));
+
   const lostRun = await newRun("lease lost before dispatch");
   const lostStore = new PostgresRunDecisionStore(lostRun);
   const reserved = await lostStore.save({ content: "", toolCalls: [stableCall] }, initial.messages);
@@ -378,8 +496,8 @@ try {
     userId: scope.userId,
     conversationId: scope.conversationId,
   };
-  const projectRun = await newRun("project receipt");
-  const projectStore = new PostgresRunDecisionStore(projectRun, (call, receipts) =>
+  let projectRun = await newRun("project receipt");
+  let projectStore = new PostgresRunDecisionStore(projectRun, (call, receipts) =>
     reconcileToolEffects(domainScope, call, receipts),
   );
   const projectCall = { id: "project-create-call", name: "start_project", arguments: {} };
@@ -448,6 +566,16 @@ try {
     }),
     /definitive result/,
   );
+  assert.ok(await finishRun({ run: projectRun, status: "paused", reason: "operation_uncertain" }));
+  assert.ok(await resumeRun({ ...scope, runId: projectRun.id }));
+  assert.equal(await resumeRun({ ...scope, runId: projectRun.id }), false);
+  const patchOwner = await claimReadyRun("patch-replacement", 60_000);
+  assert.equal(patchOwner?.id, projectRun.id);
+  projectRun = patchOwner!;
+  projectStore = new PostgresRunDecisionStore(projectRun, (call, receipts) =>
+    reconcileToolEffects(domainScope, call, receipts),
+  );
+  assert.equal((await projectStore.loadPending())?.id, patchDecision.id);
   const reconciledPatch = await projectStore.execute(patchDecision, 0, patchCall, async () => {
     patchInvocations++;
     return "must not patch again";
@@ -492,6 +620,7 @@ try {
     }),
   );
 
+  assert.equal(await resumeRun({ ...scope, runId: projectRun.id }), false);
   const receiptFenceRun = await newRun("receipt ownership fence");
   const receiptFence = new PostgresRunDecisionStore(receiptFenceRun);
   const fencedCall = {

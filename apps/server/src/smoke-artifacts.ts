@@ -167,10 +167,21 @@ try {
         assert.equal(options?.reasoningEffort, "high");
         assert.ok(messages.some((message) => message.content.includes("# First PRD") && message.content.includes(baseRevisionId)));
         if (last.role === "user") sawPinnedContext++;
-        if (!messages.some((message) => message.role === "tool") && tools.some((tool) => tool.name === "start_project")) return call("start_project", {});
+        if (!messages.some((message) => message.role === "tool") && tools.some((tool) => tool.name === "start_project")) {
+          const setup = call("start_project", {});
+          if (agentRuntimeConfig.runtime === "openai-agents")
+            setup.toolCalls.push(...call("workspace_create", {}).toolCalls);
+          return setup;
+        }
         if (!messages.some((message) => message.role === "tool")) return { content: "Project available", toolCalls: [] };
         if (last.name === "start_project") {
+          if (agentRuntimeConfig.runtime === "openai-agents")
+            assert.ok(!tools.some((tool) => ["start_project", "workspace_create"].includes(tool.name)));
           assert.ok(JSON.parse(last.content).ok, last.content);
+          if (agentRuntimeConfig.runtime === "openai-agents")
+            return call("apply_patch", { path: "index.html", ops: [{ oldText: "before", newText: "after" }] });
+        }
+        if (last.name === "start_project" || (last.name === "apply_patch" && JSON.parse(last.content).error?.code === "invalid_input")) {
           return call("apply_patch", { ops: [{ path: "index.html", type: "write", content: "<!doctype html><title>Smoke</title><h1>First PRD</h1>" }] });
         }
         if (last.name === "apply_patch") assert.ok(JSON.parse(last.content).ok, last.content);
@@ -239,13 +250,15 @@ try {
   const run = await json(`/api/coding-runs/${built.codingRunId}/events`);
   if (agentRuntimeConfig.runtime === "openai-agents") {
     const ledger = await sql`SELECT tool_name,operation_key,status FROM agent_tool_executions WHERE run_id=${built.codingRunId}`;
-    assert.ok(ledger.some(row => row.tool_name === "start_project" && row.status === "completed"));
-    assert.ok(ledger.some(row => row.tool_name === "apply_patch" && row.status === "completed"));
+    assert.equal(ledger.filter(row => row.tool_name === "start_project" && row.status === "completed").length, 1);
+    assert.ok(!ledger.some(row => row.tool_name === "workspace_create"));
+    assert.equal(ledger.filter(row => row.tool_name === "apply_patch" && row.status === "completed").length, 2);
     assert.ok(ledger.every(row => String(row.operation_key).startsWith(`${built.codingRunId}:`)));
   }
   assert.ok(built.message.artifacts?.some((artifact: any) => artifact.name === "index.html"), JSON.stringify(run));
   const project = await json(`/api/conversations/${conversationId}/project`);
   assert.ok(project.project);
+  assert.equal(project.project.revision, 1, "Only the corrected patch should change the project");
   const zip = await request(`/api/conversations/${conversationId}/project/download`);
   assert.equal(zip.headers.get("content-type"), "application/zip");
   assert.match(strFromU8(unzipSync(new Uint8Array(await zip.arrayBuffer()))["index.html"]!), /First PRD/);

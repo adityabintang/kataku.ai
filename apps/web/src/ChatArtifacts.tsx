@@ -1,6 +1,7 @@
 import { Code, Download, FileText, Search, Upload, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "./api";
+import { isMarkdownFile, MarkdownFilePreview, MarkdownModeSwitch, type MarkdownMode } from "./MarkdownFile";
 
 export type ChatMode = "plan" | "agent";
 export type ReasoningEffort = "auto" | "none" | "low" | "medium" | "high" | "max";
@@ -63,6 +64,7 @@ export function ArtifactDialog({ orgId, selected, revision, onClose, onPick }: A
   const [kind, setKind] = useState<ArtifactKind | "all">("all");
   const [items, setItems] = useState<Artifact[]>([]);
   const [content, setContent] = useState<string>();
+  const [markdownMode, setMarkdownMode] = useState<MarkdownMode>("preview");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -189,11 +191,16 @@ export function ArtifactDialog({ orgId, selected, revision, onClose, onPick }: A
           </div>
         </div>
       )}
+      {revision && isMarkdownFile(revision.name) && <MarkdownModeSwitch mode={markdownMode} onChange={setMarkdownMode} />}
       <div className="artifact-dialog-body" aria-busy={loading || uploading}>
         {loading && <p role="status">Memuat artifact…</p>}
         {uploading && <p role="status">Mengunggah file…</p>}
         {error && <p role="alert" className="artifact-error">{error} {items.length === 0 && content === undefined && <button type="button" className="ghost" onClick={() => setAttempt((value) => value + 1)}>Muat ulang</button>}</p>}
-        {!loading && revision && content !== undefined && (content.length ? <pre tabIndex={0}>{content}</pre> : <p>File ini kosong.</p>)}
+        {!loading && revision && content !== undefined && (
+          isMarkdownFile(revision.name) && markdownMode === "preview"
+            ? <MarkdownFilePreview content={content} />
+            : content.length ? <pre tabIndex={0} aria-label={`Isi file ${revision.name}, baca saja`}>{content}</pre> : <p>File ini kosong.</p>
+        )}
         {!loading && !revision && !items.length && !error && <p>{query || kind !== "all" ? "Tidak ada artifact yang cocok." : "Belum ada artifact. Unggah file teks dari komputer."}</p>}
         {!loading && !revision && !!items.length && (
           <ul className="artifact-results" ref={results} onKeyDown={moveResult}>

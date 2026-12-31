@@ -28,6 +28,7 @@ export interface RunDecisionStore {
     call: ToolCall,
     invoke: () => Promise<string>,
     capture?: () => ToolRecoveryState,
+    phase?: "approval-preview",
   ): Promise<{ output: string; replayed: boolean; recoveryState?: ToolRecoveryState }>;
   complete(decision: RunDecision): Promise<void>;
 }

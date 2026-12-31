@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { api } from "./api";
+import { isMarkdownFile, MarkdownFilePreview, MarkdownModeSwitch, type MarkdownMode } from "./MarkdownFile";
 import "./project-panel.css";
 
 export type CodingProject = {
@@ -263,6 +264,7 @@ export default function ProjectPanel({
 }) {
   const [tab, setTab] = useState<"preview" | "files" | "changes">("preview");
   const [selected, setSelected] = useState("");
+  const [markdownMode, setMarkdownMode] = useState<MarkdownMode>("preview");
   const [source, setSource] = useState<{ path: string; content: string; revision: number } | null>(
     null,
   );
@@ -551,6 +553,7 @@ export default function ProjectPanel({
                       }}><Download size={15} /></button>
                     </>}
                   </div>
+                  {isMarkdownFile(displayPath) && <MarkdownModeSwitch mode={markdownMode} onChange={setMarkdownMode} />}
                   <div className="kataku-project-source-content">
                     {content === undefined && !error ? (
                       <p className="kataku-project-loading" role="status">Memuat file…</p>
@@ -565,6 +568,8 @@ export default function ProjectPanel({
                           Coba lagi
                         </button>
                       </div>
+                    ) : isMarkdownFile(displayPath) && markdownMode === "preview" ? (
+                      <MarkdownFilePreview content={content ?? ""} />
                     ) : (
                       <pre tabIndex={0} aria-label={`Isi file ${displayPath}, baca saja`}>
                         <span className="project-lines" aria-hidden="true">{numbers}</span>

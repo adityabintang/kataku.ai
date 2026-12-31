@@ -29,6 +29,14 @@ function RunState({
     waiting_input: [Clock, "Menunggu jawabanmu"],
     cancelled: [Square, "Dihentikan"],
   };
+  if (run.patchReviewRequired && ["paused", "failed"].includes(run.status))
+    return (
+      <Marker icon={<TriangleAlert size={14} />}>
+        Hasil apply_patch belum bisa dipastikan. Periksa perubahan file dan riwayat persetujuan
+        di workspace. Setelah memastikan isi file, kirim instruksi baru hanya untuk perubahan
+        yang masih diperlukan.
+      </Marker>
+    );
   const entry = state[run.status];
   const resume = run.status !== "waiting_input" && run.canResume && onResume;
   if (!entry && !resume) return null;

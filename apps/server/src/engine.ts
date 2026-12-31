@@ -82,7 +82,7 @@ import {
 } from "./coding/projects";
 import { resolveStack } from "./coding/stacks";
 import type { CodingToolRuntime } from "./coding/tools";
-import { describeApproval } from "./coding/tools";
+import { CODING_TOOLS, describeApproval } from "./coding/tools";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { sql, withTenant } from "./db";
 import { computerUse, programmaticToolCalling, webSearch } from "./default-tools";
@@ -983,6 +983,10 @@ export async function chatWithAgent(opts: {
       [
         ...activeTools,
         ...projectTools,
+        // A saved SDK batch can outlive creation of its standalone project.
+        ...(mode === "agent" && project
+          ? [startProjectTool, ...CODING_TOOLS.filter((tool) => tool.name === "workspace_create")]
+          : []),
         ...(mode === "plan"
           ? (runtime?.tools.filter((tool) => planReadTools.has(tool.name)) ?? [])
           : []),

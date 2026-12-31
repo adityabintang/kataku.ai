@@ -27,6 +27,7 @@ export type CodingRun = {
   promptMessageId?: string | null;
   retryAt?: string | null;
   canResume?: boolean;
+  patchReviewRequired?: boolean;
   events?: RunEvent[];
 };
 

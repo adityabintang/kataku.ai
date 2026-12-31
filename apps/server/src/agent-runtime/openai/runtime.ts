@@ -102,6 +102,11 @@ export class OpenAIAgentRuntime implements AgentRuntime {
       let batchCalls = activeDecision?.result.toolCalls ?? [];
       const batchOutputs = new Map<string, string>();
       let partialResearch = false;
+      // The SDK resolves names again while processing a batch. Keep setup tools
+      // recognizable for ledger replay even after the first call changed targets.
+      const setupTool = (name: string) =>
+        input.mode === "agent" && (name === "start_project" || name === "workspace_create");
+      const enabled = (name: string) => input.isToolEnabled?.(name) ?? true;
       const model = new KatakuModel({
         provider: {
           chat: async (...args) => {
@@ -114,6 +119,8 @@ export class OpenAIAgentRuntime implements AgentRuntime {
                 replayed: true,
               };
             }
+            // Registration for recovery must not advertise unavailable tools.
+            args[1] = args[1].filter((tool) => enabled(tool.name));
             if (!input.mode && !input.continueAfterRoundLimit && rounds >= input.maxRounds) {
               const [messages, , apiKey, modelId, baseUrl, options] = args;
               const final = await input.provider.chat(
@@ -187,6 +194,7 @@ export class OpenAIAgentRuntime implements AgentRuntime {
         canSummarize: () => !replay,
         beforeRequest: input.onModelWait,
         prepareResult: (result) => {
+          if (result.replayed) return result;
           const question =
             input.clarificationToolName &&
             result.toolCalls.find((call) => call.name === input.clarificationToolName);
@@ -194,7 +202,10 @@ export class OpenAIAgentRuntime implements AgentRuntime {
           const approval = result.toolCalls.find((call) =>
             input.approvalBridge?.requiresApproval(call),
           );
-          return approval ? { ...result, toolCalls: [approval] } : result;
+          if (approval) return { ...result, toolCalls: [approval] };
+          // Choose a single target before asking for work in the updated scope.
+          const setup = result.toolCalls.find((call) => setupTool(call.name) && enabled(call.name));
+          return setup ? { ...result, toolCalls: [setup] } : result;
         },
         onResult: async (result, durationMs) => {
           if (
@@ -233,48 +244,60 @@ export class OpenAIAgentRuntime implements AgentRuntime {
           await events.modelResult(result, durationMs);
         },
       });
+      const executeTool = async (call: ToolCall, rejection?: string) => {
+        if (!input.decisionStore) return rejection ?? input.runTool(call);
+        if (!activeDecision)
+          throw new RunRecoveryPause(
+            "operation_mismatch",
+            "Tool dispatch requires a saved model decision.",
+          );
+        const position = activeDecision.result.toolCalls.findIndex(
+          (item) => item.id === call.id,
+        );
+        if (position < 0)
+          throw new RunRecoveryPause(
+            "operation_mismatch",
+            "Tool call is not part of the saved decision.",
+          );
+        try {
+          const result = await input.decisionStore.execute(
+            activeDecision,
+            position,
+            call,
+            async () => {
+              // Cached results are read above this boundary. A stale call
+              // without a receipt must never create a second target.
+              if (!enabled(call.name))
+                return JSON.stringify({
+                  ok: false,
+                  error: { code: "tool_unavailable", message: "Gunakan target yang sudah terhubung." },
+                });
+              return rejection ?? input.runTool(call);
+            },
+            input.captureToolState,
+          );
+          if (result.replayed && result.recoveryState)
+            await input.restoreToolState?.(result.recoveryState);
+          return result.output;
+        } catch (error) {
+          if (recoveryPauseFrom(error)) throw error;
+          throw new RunRecoveryPause(
+            "operation_uncertain",
+            "Tool result or recovery context could not be committed; reconcile the saved operation before continuing.",
+          );
+        }
+      };
       const agent = new Agent({
         name: "Kataku",
         model,
         tools: createSdkTools(
           {
             ...input,
-            runTool: async (call) => {
-              if (!input.decisionStore) return input.runTool(call);
-              if (!activeDecision)
-                throw new RunRecoveryPause(
-                  "operation_mismatch",
-                  "Tool dispatch requires a saved model decision.",
-                );
-              const position = activeDecision.result.toolCalls.findIndex(
-                (item) => item.id === call.id,
-              );
-              if (position < 0)
-                throw new RunRecoveryPause(
-                  "operation_mismatch",
-                  "Tool call is not part of the saved decision.",
-                );
-              try {
-                const result = await input.decisionStore.execute(
-                  activeDecision,
-                  position,
-                  call,
-                  () => input.runTool(call),
-                  input.captureToolState,
-                );
-                if (result.replayed && result.recoveryState)
-                  await input.restoreToolState?.(result.recoveryState);
-                return result.output;
-              } catch (error) {
-                if (recoveryPauseFrom(error)) throw error;
-                throw new RunRecoveryPause(
-                  "operation_uncertain",
-                  "Tool result or recovery context could not be committed; reconcile the saved operation before continuing.",
-                );
-              }
-            },
+            isToolEnabled: (name) => enabled(name) || (!!input.decisionStore && setupTool(name)),
+            runTool: executeTool,
           },
           {
+            rejectPatch: executeTool,
             needsApproval: input.approvalBridge
               ? async (call) => {
                   if (!input.approvalBridge!.requiresApproval(call)) return false;
@@ -297,6 +320,7 @@ export class OpenAIAgentRuntime implements AgentRuntime {
                     call,
                     () => input.approvalBridge!.prepare(call),
                     input.captureToolState,
+                    "approval-preview",
                   );
                   if (result.replayed && result.recoveryState)
                     await input.restoreToolState?.(result.recoveryState);

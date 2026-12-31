@@ -12,7 +12,7 @@ import {
   LoaderCircle,
   Square,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { highlightCode } from "./highlight";
 import remarkGfm from "remark-gfm";
@@ -273,7 +273,7 @@ const markdownComponents: Components = {
   ),
 };
 
-export function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="answer-md">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
@@ -281,4 +281,4 @@ export function Markdown({ text }: { text: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

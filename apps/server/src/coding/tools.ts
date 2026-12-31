@@ -129,7 +129,7 @@ export const CODING_TOOLS: ToolDef[] = [
   {
     name: "apply_patch",
     description:
-      "Apply structured edits atomically. ops: write (create/overwrite a file), replace (oldText must match exactly once), delete. If any op fails nothing is applied.",
+    "Apply edits atomically. Supply only ops (1-50 items). Repeat type and path inside every item, never at the top level. write requires content, replace requires oldText (exactly one match) and newText, delete requires only type and path.",
     parameters: obj(
       {
         ops: {

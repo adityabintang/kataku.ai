@@ -18,7 +18,11 @@ export interface RuntimeScenario {
 }
 
 const read: ToolCall = { id: "fixture-read", name: "file_read", arguments: { path: "README.md" } };
-const mutate: ToolCall = { id: "fixture-write", name: "apply_patch", arguments: { ops: [] } };
+const mutate: ToolCall = {
+  id: "fixture-write",
+  name: "apply_patch",
+  arguments: { ops: [{ type: "write", path: "fixture.txt", content: "Proposed change" }] },
+};
 const question: ToolCall = {
   id: "fixture-question",
   name: "ask_clarification",

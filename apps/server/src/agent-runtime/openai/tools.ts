@@ -1,10 +1,13 @@
 import { tool, type FunctionTool } from "@openai/agents";
 import { z } from "zod";
+import { applyPatchSchema } from "../../coding/schemas";
 import type { ToolCall } from "../../llm";
 import type { AgentRuntimeInput } from "../runtime";
 import { recoveryPauseFrom } from "../decisions";
 
 export interface ToolAdapterHooks {
+  /** Persist validation failures under the original call ID without dispatching a mutation. */
+  rejectPatch?: (call: ToolCall, output: string) => Promise<string>;
   needsApproval?: (call: ToolCall) => Promise<boolean>;
   before?: (call: ToolCall) => Promise<void>;
   after?: (call: ToolCall, output: string, error?: unknown) => Promise<void>;
@@ -25,6 +28,9 @@ export function createSdkTools(
       throw new Error(`Tool ${definition.name} must have an object schema`);
     const parameters = structuredClone({ ...definition.parameters, type: "object" as const });
     const validator = z.fromJSONSchema(parameters);
+    const valid = (args: unknown) =>
+      validator.safeParse(args).success &&
+      (definition.name !== "apply_patch" || applyPatchSchema.safeParse(args).success);
     return tool({
       name: definition.name,
       description: definition.description,
@@ -44,9 +50,13 @@ export function createSdkTools(
               !callId ||
               !args ||
               typeof args !== "object" ||
-              Array.isArray(args) ||
-              !validator.safeParse(args).success
+              Array.isArray(args)
             ) {
+              throw new Error(`Invalid approval arguments for tool ${definition.name}`);
+            }
+            if (!valid(args)) {
+              // Only the rejection path below can handle this call. No proposal is created.
+              if (definition.name === "apply_patch" && hooks.rejectPatch) return false;
               throw new Error(`Invalid approval arguments for tool ${definition.name}`);
             }
             return hooks.needsApproval!({
@@ -64,11 +74,14 @@ export function createSdkTools(
         if (
           !args ||
           typeof args !== "object" ||
-          Array.isArray(args) ||
-          !validator.safeParse(args).success
+          Array.isArray(args)
         ) {
           throw new Error(`Invalid arguments for tool ${definition.name}`);
         }
+        const invalid = !valid(args);
+        const reject = invalid && definition.name === "apply_patch" ? hooks.rejectPatch : undefined;
+        if (invalid && !reject)
+          throw new Error(`Invalid arguments for tool ${definition.name}`);
         const call: ToolCall = {
           id: sdkCall.callId,
           name: definition.name,
@@ -83,7 +96,15 @@ export function createSdkTools(
         try {
           // The closure carries current organization/user/project/workspace permissions.
           // Do not replace this with a direct SDK workspace or service invocation.
-          output = await input.runTool(call);
+          output = reject
+            ? await reject(call, JSON.stringify({
+                ok: false,
+                error: {
+                  code: "invalid_input",
+                  message: 'No edits applied. Resubmit apply_patch with only ops (1–50 items). Each item needs type and path. Example: {"ops":[{"type":"replace","path":"file.txt","oldText":"before","newText":"after"}]}. For write include content. For delete use type and path.',
+                },
+              }))
+            : await input.runTool(call);
         } catch (error) {
           if (recoveryPauseFrom(error)) throw error;
           failure = error;

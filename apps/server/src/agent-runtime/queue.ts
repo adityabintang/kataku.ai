@@ -549,6 +549,29 @@ export async function finishRun(input: {
   });
 }
 
+// Shared by the history, detail and locked resume queries (outer table coding_runs).
+export function supersededFailure() {
+  return sql`(coding_runs.status='failed' AND coding_runs.assistant_message_id IS NULL
+    AND EXISTS (SELECT 1 FROM coding_runs newer
+      WHERE newer.conversation_id=coding_runs.conversation_id
+        AND newer.organization_id=coding_runs.organization_id AND newer.user_id=coding_runs.user_id
+        AND newer.prompt_message_id=coding_runs.prompt_message_id
+        AND newer.created_at>coding_runs.created_at
+        AND newer.status='completed' AND newer.assistant_message_id IS NOT NULL))`;
+}
+
+export function patchReviewRequired() {
+  return sql`EXISTS (SELECT 1 FROM agent_tool_executions e
+    WHERE e.run_id=coding_runs.id AND e.organization_id=coding_runs.organization_id
+      AND e.user_id=coding_runs.user_id AND e.tool_name='apply_patch'
+      AND e.status IN ('running','uncertain')
+      AND (e.error_code='patch_conflict' OR (
+        COALESCE(e.error_code,'') NOT LIKE 'patch_preview:%'
+        AND NOT EXISTS (SELECT 1 FROM agent_operation_receipts r
+          WHERE r.execution_id=e.id AND r.run_id=e.run_id AND r.organization_id=e.organization_id
+            AND r.user_id=e.user_id))))`;
+}
+
 export async function resumeRun(input: {
   organizationId: string;
   userId: string;
@@ -577,6 +600,8 @@ export async function resumeRun(input: {
         AND conversation_id=${target.conversation_id}
         AND status IN ('failed', 'paused', 'waiting_input')
         AND checkpoint_version > 0
+        AND NOT ${patchReviewRequired()}
+        AND NOT ${supersededFailure()}
       FOR UPDATE`;
     const run = runs[0];
     const instruction = input.instruction?.trim();

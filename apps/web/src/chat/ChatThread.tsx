@@ -1,5 +1,5 @@
 import { CalendarDays, FileText, FolderGit2, History, Pencil, RotateCcw, ScrollText, Shuffle } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Artifact as ArtifactData } from "../ChatArtifacts";
 import { groupTranscript } from "../chatTranscript";
 import { ApprovalDiff, type LiveEvent } from "../CodingLive";
@@ -9,7 +9,7 @@ import { parseUserMessage, replaceUserText } from "./message-text";
 import { Artifact } from "./outputs";
 import { CopyButton, Markdown, Trace } from "./primitives";
 import { RunActivity, RunResults } from "./run";
-import { type Approval, buildRunView, type CodingRun, linkResumedRuns } from "./run-view";
+import { ACTIVE_STATUSES, type Approval, buildRunView, type CodingRun, linkResumedRuns } from "./run-view";
 import { Checkpoint, Marker, MessageBranch } from "./thread";
 
 export type ChatMessage = {
@@ -170,7 +170,42 @@ function UserMessage({
 
 export default function ChatThread(props: ThreadProps) {
   const { agent, messages, runs, approvals, live, busy } = props;
-  const transcript = groupTranscript(messages, linkResumedRuns(runs, live, messages), approvals);
+  const transcript = useMemo(() => groupTranscript(messages, linkResumedRuns(runs, live, messages), approvals),
+    [messages, runs, approvals, live]);
+  const [history, setHistory] = useState({ firstKey: "", count: 20 });
+  const firstKey = transcript.turns[0]?.key ?? "";
+  const visibleCount = history.firstKey === firstKey ? history.count : 20;
+  // Keep unanswered questions and approvals reachable even in older turns.
+  const actionableIndex = transcript.turns.findIndex(turn =>
+    turn.runs.some(run => ACTIVE_STATUSES.includes(run.status) || run.status === "waiting" || run.status === "waiting_input") ||
+    turn.approvals.some(approval => approval.status === "pending" || approval.status === "approved"));
+  const hiddenCount = Math.min(Math.max(0, transcript.turns.length - visibleCount),
+    actionableIndex < 0 ? transcript.turns.length : actionableIndex);
+  const visibleTurns = transcript.turns.slice(hiddenCount);
+  const views = useMemo(() => {
+    const result = new Map<string, ReturnType<typeof buildRunView>>();
+    const eventsByRun = new Map<string, LiveEvent[]>();
+    for (const event of live) {
+      if (!event.runId) continue;
+      const events = eventsByRun.get(event.runId) ?? [];
+      events.push(event);
+      eventsByRun.set(event.runId, events);
+    }
+    for (const run of [...transcript.turns.slice(hiddenCount).flatMap(turn => turn.runs), ...transcript.trailingRuns]) {
+      const executing = approvals.some(approval => approval.runId === run.id &&
+        (approval.status === "approved" || approval.id === props.decidingId));
+      result.set(run.id, buildRunView(executing ? { ...run, status: "running" } : run, eventsByRun.get(run.id) ?? [], approvals));
+    }
+    return result;
+  }, [transcript, hiddenCount, live, approvals, props.decidingId]);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const scrollRestore = useRef<{ viewport: HTMLElement; height: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const saved = scrollRestore.current;
+    if (!saved) return;
+    saved.viewport.scrollTop = saved.top + saved.viewport.scrollHeight - saved.height;
+    scrollRestore.current = null;
+  }, [visibleCount]);
   const lastKey = transcript.turns.at(-1)?.key;
 
   const confirmation = (approval: Approval, showDiff: boolean) => (
@@ -190,7 +225,7 @@ export default function ChatThread(props: ThreadProps) {
     const own = turnApprovals.filter((approval) => approval.runId === run.id);
     // A command approved a moment ago is running even though the stored run still says waiting.
     const executing = own.find((item) => item.status === "approved" || item.id === props.decidingId);
-    const view = buildRunView(executing ? { ...run, status: "running" } : run, live, approvals);
+    const view = views.get(run.id)!;
     const command = executing?.toolName === "command_run" ? executing.id : null;
     return {
       waitingForModel: run.status === "running" && !view.items.length && !view.plan && !view.todos?.length && !own.length,
@@ -212,7 +247,14 @@ export default function ChatThread(props: ThreadProps) {
   let previousMode: "plan" | "agent" | null = null;
   return (
     <>
-      {transcript.turns.map((turn) => {
+      {hiddenCount > 0 && (
+        <button ref={historyButton} type="button" className="ghost small" onClick={() => {
+          const viewport = historyButton.current?.closest<HTMLElement>(".messages");
+          if (viewport) scrollRestore.current = { viewport, height: viewport.scrollHeight, top: viewport.scrollTop };
+          setHistory({ firstKey, count: visibleCount + 20 });
+        }}>Tampilkan pesan sebelumnya ({hiddenCount} giliran)</button>
+      )}
+      {visibleTurns.map((turn) => {
         const isLast = turn.key === lastKey;
         const user = turn.messages.filter((message) => message.role === "user");
         const replies = turn.messages.filter((message) => message.role !== "user");
@@ -234,6 +276,7 @@ export default function ChatThread(props: ThreadProps) {
         }
         const linked = new Set(replies.map((message) => message.id));
         const openRuns = turn.runs.filter((run) => !run.assistantMessageId || !linked.has(run.assistantMessageId));
+        const needsReview = turn.runs.some(run => run.patchReviewRequired && ["paused", "failed"].includes(run.status));
         const runIds = new Set(turn.runs.map((run) => run.id));
         const looseApprovals = turn.approvals.filter((approval) => !approval.runId || !runIds.has(approval.runId));
         const draft = isLast && props.draft;
@@ -292,7 +335,7 @@ export default function ChatThread(props: ThreadProps) {
                           <button
                             type="button"
                             className="ai-icon-button"
-                            disabled={busy}
+                            disabled={busy || needsReview}
                             aria-label="Coba lagi jawaban"
                             title="Coba lagi jawaban"
                             onClick={() => props.onRetry(message.id)}
@@ -325,7 +368,7 @@ export default function ChatThread(props: ThreadProps) {
                 </div>
               </div>
             )}
-            {!replies.length && !busy && isLast && user[0] && (
+            {!replies.length && !busy && !needsReview && isLast && user[0] && (
               <div className="ai-message-actions">
                 <button type="button" className="ai-text-button" onClick={() => props.onRetry(user[0]!.id)}>
                   <RotateCcw size={14} aria-hidden="true" /> Coba lagi

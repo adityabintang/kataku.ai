@@ -6,7 +6,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
 import { inlineAgentWorker } from "./agent-runtime/inline";
-import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, resumeRun, requestStop, requestAgentStop } from "./agent-runtime/queue";
+import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
 import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
@@ -1221,11 +1221,12 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
     SELECT id, conversation_id, agent_id, status, rounds, workspace_id, events, error,
            created_at, updated_at, completed_at, assistant_message_id, retry_at,
            last_progress_at, completion_reason, failure_code, checkpoint_version,
-           compaction_count, recovery_count, prompt_message_id
+           compaction_count, recovery_count, prompt_message_id, ${patchReviewRequired()} AS patch_review
     FROM coding_runs
     WHERE conversation_id=${c.req.param("id")!}
       AND organization_id=${c.get("orgId")}
       AND user_id=${c.get("user").id}
+      AND NOT ${supersededFailure()}
     ORDER BY created_at`;
   const visible = await visibleRunRows(c.req.param("id")!, rows);
   return c.json({
@@ -1250,7 +1251,8 @@ app.get("/api/conversations/:id/coding-runs", requireAuth, requireOrg, async (c)
       checkpointVersion: Number(r.checkpoint_version ?? 0),
       compactionCount: r.compaction_count,
       recoveryCount: r.recovery_count,
-      canResume: Number(r.checkpoint_version ?? 0) > 0 && ["failed", "paused", "waiting_input"].includes(r.status),
+      patchReviewRequired: r.patch_review,
+      canResume: !r.patch_review && Number(r.checkpoint_version ?? 0) > 0 && ["failed", "paused", "waiting_input"].includes(r.status),
     })),
   });
 });
@@ -1330,7 +1332,8 @@ app.get("/api/coding-runs/:id", requireAuth, requireOrg, async (c) => {
            input_tokens, output_tokens, total_tokens, usage_estimated,
            compaction_count, recovery_count, retry_at, stop_requested_at,
            created_at, updated_at, completed_at,
-           NOT EXISTS(SELECT 1 FROM shell_approvals a
+           ${patchReviewRequired()} AS patch_review,
+           NOT ${supersededFailure()} AND NOT EXISTS(SELECT 1 FROM shell_approvals a
              LEFT JOIN coding_approval_results proof
                ON proof.approval_id=a.id AND proof.organization_id=coding_runs.organization_id AND proof.user_id=coding_runs.user_id
              WHERE a.run_id=coding_runs.id AND a.organization_id=coding_runs.organization_id AND a.user_id=coding_runs.user_id
@@ -1341,10 +1344,11 @@ app.get("/api/coding-runs/:id", requireAuth, requireOrg, async (c) => {
       AND user_id=${c.get("user").id}
     LIMIT 1`;
   if (!rows[0]) return c.json({ error: "Coding run not found" }, 404);
-  const { approval_resume_safe, ...row } = rows[0];
+  const { approval_resume_safe, patch_review, ...row } = rows[0];
   return c.json({
     ...row,
-    canResume: approval_resume_safe && row.checkpoint_version > 0 && ["failed", "paused", "waiting_input"].includes(row.status),
+    patchReviewRequired: patch_review,
+    canResume: !patch_review && approval_resume_safe && row.checkpoint_version > 0 && ["failed", "paused", "waiting_input"].includes(row.status),
   });
 });
 
@@ -1518,6 +1522,7 @@ app.get("/api/conversations/:id/shell-approvals", requireAuth, requireOrg, async
   const path = new Set<string>((await activePath(conv[0].id)).map((message) => message.id));
   const runs = await sql<any[]>`SELECT id, assistant_message_id, prompt_message_id FROM coding_runs
     WHERE conversation_id=${conv[0].id} AND organization_id=${c.get("orgId")} AND user_id=${u.id}
+      AND NOT ${supersededFailure()}
     ORDER BY created_at`;
   const visible = new Set((await visibleRunRows(conv[0].id, runs)).map((run) => run.id));
   return c.json({

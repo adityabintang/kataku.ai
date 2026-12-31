@@ -107,10 +107,21 @@ export async function smokeArtifactBrowser(
     await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await call("Page.navigate", { url });
     await expect("document.querySelector('.new-chat:not(:disabled)') && !document.querySelector('.loading-data')", "dashboard");
+    await evaluate(`(() => {
+      const original = window.fetch;
+      window.chatPosts = [];
+      window.fetch = (input, options) => {
+        if (options?.method === 'POST' && /\\/(chat|chat-conversation)$/.test(String(input)))
+          window.chatPosts.push({ url: String(input), body: JSON.parse(options.body) });
+        return original(input, options);
+      };
+    })()`);
     await click(".new-chat");
-    await expect("document.body.innerText.includes('Percakapan baru dimulai') && document.querySelector('.ai-choice select').value === 'plan'", "new Plan conversation");
+    await click(".new-chat");
+    await expect("document.querySelector('.empty') && !document.querySelector('.msg') && document.querySelector('.composer textarea')?.value === '' && window.chatPosts.length === 0", "repeated New Chat stays empty without sending requests");
     await send("PRD create");
     await expect("[...document.querySelectorAll('.ai-artifact')].some(card => card.innerText.includes('prd.md') && card.innerText.includes('Versi 1'))", "PRD first revision card");
+    await expect("window.chatPosts.length === 2 && window.chatPosts[0].url.endsWith('/chat-conversation') && window.chatPosts[1].body.content === 'PRD create' && !!window.chatPosts[1].body.conversationId", "first prompt starts exactly one separate conversation");
     const revisionId = await evaluate(`(async () => {
       const response = await fetch('/api/artifacts?query=prd.md', { headers: { 'X-Organization-Id': ${JSON.stringify(orgId)} } });
       return (await response.json()).artifacts.find(item => item.name === 'prd.md' && item.version === 1).revisionId;
@@ -182,7 +193,7 @@ export async function smokeArtifactBrowser(
     if (process.env.AGENT_RUNTIME === "openai-agents") {
       await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
       await click(".new-chat");
-      await expect("document.body.innerText.includes('Percakapan baru dimulai') && !document.querySelector('.loading-data') && !document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false && document.querySelector('.composer textarea')?.value === ''", "independent clarification conversation ready");
+      await expect("document.querySelector('.empty') && !document.querySelector('.msg') && !document.querySelector('[aria-label=\"Hentikan agent\"]') && document.querySelector('.ai-choice select')?.disabled === false && document.querySelector('.composer textarea')?.value === ''", "independent clarification conversation ready");
       await select("Mode chat", "agent");
       await expect("document.querySelector('.ai-choice select')?.value === 'agent' && document.querySelector('.composer textarea')?.placeholder.startsWith('Tulis pesan')", "Agent mode ready for clarification");
       await send("Unclear");
@@ -214,7 +225,13 @@ export async function smokeArtifactBrowser(
       assert.equal(await evaluate("document.body.innerText.includes('STOP FIXTURE MUST NOT COMPLETE')"), false);
       await send("Browser reconnect");
       await expect("!!document.querySelector('[aria-label=\"Hentikan agent\"]') && document.body.innerText.includes('Reconnect fixture pending.')", "stream active before reconnect");
+      await click(".new-chat");
+      await expect("document.querySelector('.empty') && !document.querySelector('.msg') && !document.querySelector('[aria-label=\"Hentikan agent\"]')", "new draft detaches from active stream");
+      const beforeReload = await evaluate("performance.timeOrigin");
       await call("Page.reload");
+      const previous = "[...document.querySelectorAll('.conv-item')].find(item => item.innerText.includes('Unclear'))";
+      await expect(`performance.timeOrigin !== ${beforeReload} && document.querySelector('.empty') && !document.querySelector('.msg') && !!${previous}`, "reload keeps draft and old thread separate");
+      await evaluate(`${previous}.click()`);
       await expect("!document.querySelector('[aria-label=\"Hentikan agent\"]') && [...document.querySelectorAll('.msg.assistant')].filter(message => message.innerText.trim() === 'Reconnect fixture completed.').length === 1", "reconnect restores exactly one persisted final answer");
       console.log("SDK Stop and reconnect browser scenarios passed");
     }
