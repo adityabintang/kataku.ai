@@ -6,6 +6,29 @@ import { scriptedProvider } from "../testing/scripted-provider";
 import { fromSdkMessages, toSdkMessages } from "./messages";
 import { KatakuModel } from "./model";
 import { createSdkRunner } from "./runner";
+import { normalizeMarkdownAnswer } from "../../markdown";
+
+test("browser answer retries DSML once without tools and publishes only the summary", async () => {
+  const markup = "<｜DSML｜ calls><｜DSML｜ invoke name=\"update_plan\">";
+  const fixture = scriptedProvider([
+    { content: markup, toolCalls: [] },
+    { content: "Three verified quotes.", toolCalls: [] },
+  ]);
+  const model = new KatakuModel({ provider: fixture.provider, apiKey: "fixture", model: "fixture" });
+  const input = toSdkMessages([
+    { role: "user", content: "Read quotes" },
+    { role: "assistant", content: "", toolCalls: [{ name: "computer_use", id: "a", arguments: { action: "snapshot" } }] },
+    { role: "tool", name: "computer_use", toolCallId: "a", content: "Halaman: Quotes\nURL: https://quotes.toscrape.com/js/page/2/" },
+  ]);
+  let streamed = "";
+  for await (const event of model.getStreamedResponse(request({ input })))
+    if (event.type === "output_text_delta") streamed += event.delta;
+  expect(streamed).toBe("Three verified quotes.");
+  expect(fixture.requests).toHaveLength(2);
+  expect(fixture.requests[1]!.tools).toEqual([]);
+  expect(normalizeMarkdownAnswer("**Hasil sementara**\n\n" + markup)).not.toContain("DSML");
+  expect(normalizeMarkdownAnswer("* *Hasil sementara**\n\n" + markup)).not.toContain("DSML");
+});
 
 const request = (extra: Partial<ModelRequest> = {}): ModelRequest => ({
   input: "Fixture request",

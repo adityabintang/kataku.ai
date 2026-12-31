@@ -1,0 +1,37 @@
+{
+  "at": "2026-12-31T12:20:17.309Z",
+  "scope": "Real public read-only Blood renders through v2 deny-all VM and backend mediation; no login/forms/clicks/downloads.",
+  "rows": [
+    {
+      "name": "QashierWise",
+      "url": "https://qashierwise.com/",
+      "ok": true,
+      "title": "QashierWise — Chatbot WhatsApp untuk Restoran",
+      "chars": 4550,
+      "headings": [
+        "Respond faster,sell more.",
+        "Automated with AI + QRIS",
+        "Receive chats on WhatsApp",
+        "AI responds automatically",
+        "Pay with QRIS",
+        "Monitor in one Console",
+        "The core features restaurants need",
+        "AI WhatsApp Chatbot",
+        "One-Screen Console",
+        "Delivery & Pickup Orders",
+        "Smart Reservations",
+        "QRIS Payments",
+        "Reports & CRM",
+        "One dashboard for everything",
+        "Supported integrations",
+        "Simple pricing that grows with you",
+        "Basic",
+        "Pro",
+        "Get to know QashierWise",
+        "Frequently asked questions"
+      ],
+      "engine": "blood",
+      "ownership": "trusted fixture callback, not PostgreSQL"
+    }
+  ]
+}

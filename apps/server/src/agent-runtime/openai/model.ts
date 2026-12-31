@@ -15,6 +15,7 @@ import type {
   ToolDef,
 } from "../../llm";
 import { estimateTokens } from "../context";
+import { internalToolMarkup } from "../../markdown";
 import { fromSdkMessages } from "./messages";
 import { mergeContinuedText } from "../../coding/agent-run";
 import { planContextSummary, projectModelContext } from "./context";
@@ -81,6 +82,8 @@ export class KatakuModel implements Model {
       summaryUsage = account(summary, summaryPlan.request, []);
       messages = summaryPlan.apply(summary.content);
     }
+    const browserTurn = messages.slice(messages.map((m) => m.role).lastIndexOf("user") + 1)
+      .some((m) => m.role === "tool" && m.name === "computer_use");
     let rawResult = await options.provider.chat(
       messages,
       tools,
@@ -89,6 +92,8 @@ export class KatakuModel implements Model {
       options.baseUrl,
       {
         ...callbacks,
+        // Hold browser answers until validated, including split markup tokens.
+        ...(browserTurn ? { onText: undefined } : {}),
         signal: request.signal,
         reasoningEffort: options.reasoningEffort,
       },
@@ -146,6 +151,24 @@ export class KatakuModel implements Model {
         options.baseUrl,
         { signal: request.signal, reasoningEffort: options.reasoningEffort },
       );
+    }
+    if (browserTurn && !rawResult.replayed && internalToolMarkup.test(partial + rawResult.content)) {
+      if (rawResult.toolCalls.length) {
+        rawResult = { ...rawResult, content: "" };
+      } else {
+        request.signal?.throwIfAborted();
+        continuationUsage.push(account(rawResult, sentMessages, continuationCount ? [] : tools));
+        sentMessages = [...messages, {
+          role: "system",
+          content: "Answer the user's original question directly in plain Markdown using the verified browser results. Include the final source URL. No tool calls, DSML, planning or task lists. State any missing evidence.",
+        }];
+        rawResult = await options.provider.chat(sentMessages, [], options.apiKey, options.model,
+          options.baseUrl, { signal: request.signal, reasoningEffort: options.reasoningEffort });
+        if (rawResult.toolCalls.length || internalToolMarkup.test(rawResult.content) || !rawResult.content.trim())
+          throw new Error("Model gagal merangkum hasil browser. Coba lagi menggunakan sumber yang tersedia.");
+        continuationCount++;
+      }
+      partial = "";
     }
     if (continuationCount || summaryUsage) {
       if (continuationCount && rawResult.toolCalls.length)

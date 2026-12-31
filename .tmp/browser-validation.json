@@ -1,0 +1,229 @@
+{
+  "recordedAt": "2026-12-31T12:44:29.643Z",
+  "environment": "local PostgreSQL, real Daytona v2, Tavily/model, private R2; not deployed",
+  "runs": [
+    {
+      "runId": "656f9225-6ba5-457b-b4e2-a0a8e28d570e",
+      "conversationId": "eb3b4d34-fe2b-4311-aa5f-2bbc6b3290bc",
+      "runtime": "legacy",
+      "status": "completed",
+      "rounds": 0,
+      "totalTokens": null,
+      "browserActivities": [
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "action": "open_url",
+          "engine": "blood",
+          "durationMs": 2871
+        },
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "width": 1440,
+          "action": "screenshot",
+          "engine": "blood",
+          "height": 900,
+          "durationMs": 19,
+          "screenshotId": "cdf3bb7f-4c2f-47fa-9655-7510e1a54adc"
+        }
+      ]
+    },
+    {
+      "runId": "3ab5523c-d758-4560-821e-5128316839f3",
+      "conversationId": "945e7e64-39d2-4643-afba-c3412192e485",
+      "runtime": "openai-agents",
+      "status": "completed",
+      "rounds": 2,
+      "totalTokens": "6876",
+      "browserActivities": [
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "action": "open_url",
+          "engine": "blood",
+          "durationMs": 2659
+        },
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "width": 1440,
+          "action": "screenshot",
+          "engine": "blood",
+          "height": 900,
+          "durationMs": 23,
+          "screenshotId": "c77714d0-bdf7-4736-abf0-b98fd911da19"
+        }
+      ]
+    },
+    {
+      "runId": "51784cbf-3a7e-4c73-9ddc-18954a46cff7",
+      "conversationId": "4dd39f5d-986a-440c-b2f2-7c7b37b1d4e0",
+      "runtime": "openai-agents",
+      "status": "completed",
+      "rounds": 8,
+      "totalTokens": "48291",
+      "browserActivities": []
+    },
+    {
+      "runId": "a35abd77-ef38-49da-91d1-e0ebd19ab888",
+      "conversationId": "64385fb1-c204-445e-9732-ceafdd7f116d",
+      "runtime": "legacy",
+      "status": "completed",
+      "rounds": 2,
+      "totalTokens": "9426",
+      "browserActivities": [
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "action": "open_url",
+          "engine": "blood",
+          "durationMs": 2793
+        },
+        {
+          "url": "https://example.com/",
+          "title": "Example Domain",
+          "width": 1440,
+          "action": "screenshot",
+          "engine": "blood",
+          "height": 900,
+          "durationMs": 15,
+          "screenshotId": "630aca66-d83e-4ecb-a35b-b8406219ada8"
+        }
+      ]
+    },
+    {
+      "runId": "1d679aa7-5540-4046-aac8-b2a734989a3f",
+      "conversationId": "a2a8ff0c-7124-4083-90f5-073e9654c75c",
+      "runtime": "legacy",
+      "status": "completed",
+      "rounds": 6,
+      "totalTokens": "53824",
+      "browserActivities": []
+    }
+  ],
+  "formalChecks": {
+    "typecheck": "pass",
+    "build": "pass; existing >500 kB bundle warning",
+    "serverTests": {
+      "pass": 209,
+      "fail": 0
+    },
+    "webTests": {
+      "pass": 21,
+      "fail": 0
+    },
+    "chatHttpSmoke": "PASS; real disposable PostgreSQL, scripted model/Tavily/Coding fixtures; includes worker retry/403/checkpoint/approval publication recovery; DB dropped",
+    "artifactHttpSmoke": "PASS; real disposable PostgreSQL, scripted model/storage/workspace; DB dropped"
+  },
+  "testDataCleanup": {
+    "at": "2026-12-31T12:47:51.022Z",
+    "deletedTaskChats": 5,
+    "pendingObjectCleanup": 0,
+    "preservedExistingPilotAgentOrg": true,
+    "deletedTaskSessionTombstones": 5
+  },
+  "finalAudit": {
+    "at": "2026-12-31T12:57:15.973Z",
+    "v2BrowserSandboxes": [],
+    "activeBrowserSessions": 0,
+    "pendingObjectCleanup": 0,
+    "existingPilotAgentPreserved": true,
+    "controllerManifest": {
+      "protocol": 1,
+      "sha256": "ececd76bd72c994f7cd6ac04a7f637c14a521457edd6d8272f32ec650b414d51"
+    },
+    "defaults": {
+      "BROWSER_ENABLED": "false",
+      "BROWSER_FALLBACK_ENABLED": "false"
+    },
+    "remainingBrowserSessionRows": 0,
+    "remainingScreenshotRows": 0,
+    "disposableRegressionDatabases": 0
+  },
+  "additionalVerification": {
+    "durableChromiumRestart": "PASS; real worker killed; recovered Chromium, second fallback rejected, old owner fenced, all 3 test VMs deleted",
+    "forcedEngineFallbackRetest": "PASS; Blood then Full killed; one switch/no old click replay/no third session; PNG/replay and R2 cleanup verified",
+    "publicSiteMatrix": "PASS; real Blood; fixture ownership callback",
+    "nativeUi": "PASS; desktop1280/mobile390; PNG preview/Escape/focus/download/refresh/history",
+    "sse": "PASS; application handler and persisted PG events",
+    "quota": "PASS; 10 real R2 images; 11th rejected; all removed",
+    "storageFailure": "PASS; private storage gate off; page text preserved",
+    "stop": "PASS; actual stop request/abort; VM deleted"
+  },
+  "limits": [
+    "Local changes uncommitted; no deployment",
+    "External staging/manual owner UAT and previous code/image restoration pending",
+    "Full-page/mobile viewport capture deferred",
+    "Small benchmark sample, sampled memory and illustrative cost, not invoice",
+    "RLS role matrix not separately certified; actual application auth/tenant/run/API isolation tested"
+  ],
+  "completionAudit": {
+    "objectiveFile": "7e6ca788-4fff-428d-98a9-68d7b692c5f9/goal-objective.md",
+    "localCore": "implemented and verified",
+    "privateScreenshotUi": "implemented and verified",
+    "securityGates": "implemented with real runtime and fixture evidence differentiated above",
+    "v2Isolation": "browser alias only; Coding Agent SDK0 retained",
+    "validation": "typecheck/build/server/web/HTTP regressions and real critical smokes passed",
+    "benchmark": "3 fresh VM/engine; see browser-benchmark.json",
+    "manualUat": "checklist prepared; external staging/owner UAT pending",
+    "stagingRollback": "runbook prepared; local flag-off cleanup/history drill proved; external code/image restoration pending",
+    "trello": "BB14 In Testing; BB15 PR/Waiting Approval; no Done/REL changes",
+    "production": "not deployed; explicit owner approval required",
+    "sourceState": "local uncommitted changes",
+    "latestScope": "Owner narrowed BB14 to MVP closure; audited existing PASS evidence; no repeated tests or expanded benchmark/compatibility/forced fallback after this update; fallback stays false"
+  },
+  "closure": {
+    "localMvp": "PASS",
+    "typecheck": "PASS",
+    "build": "PASS; nonblocking bundle-size warning",
+    "serverTests": "209 PASS / 0 FAIL",
+    "webTests": "21 PASS / 0 FAIL",
+    "chatArtifactHttpSmokes": "PASS with scripted providers and real disposable PostgreSQL",
+    "realServiceEvidence": "SDK Plan/legacy Agent + dynamic browsing/correct sources + screenshot private R2/native UI/history/Stop/restart previously verified",
+    "blockedLocalMvp": [],
+    "pending": [
+      "Owner manual UAT",
+      "External staging and previous code/image restore drill",
+      "Production approval"
+    ],
+    "deferred": [
+      "Full-page and mobile viewport capture",
+      "Further benchmark/site compatibility/forced fallback expansion"
+    ],
+    "defaultFlagsOff": true,
+    "noProductionDeployment": true
+  },
+  "followupMigrationFix": {
+    "at": "2026-12-31T13:05:13.479Z",
+    "issue": "UNSAFE_TRANSACTION from explicit BEGIN on pool max10",
+    "fix": "Migration runner uses sql.reserve(), rollback on failure, release/end in finally; application pool unchanged",
+    "verification": {
+      "actualCliFreshDisposable": "PASS",
+      "actualCliRerunDisposable": "PASS",
+      "browserTablesExist": true,
+      "disposableDatabaseRemoved": true,
+      "actualCliExistingLocalDatabase": "PASS exit0 including026",
+      "serverTypecheck": "PASS",
+      "diffCheck": "PASS"
+    },
+    "source": "apps/server/src/migrate.ts",
+    "deployed": false
+  },
+  "followupBrowserArgumentsFix": {
+    "at": "2026-12-31T13:11:31.552Z",
+    "issue": "Invalid approval arguments for computer_use: persisted open_url with fullPage true",
+    "fix": "Invalid browser args return recorded invalid_input through decision store; no backend/browser dispatch or approval proposal; model can repair; disabled tool advertises HTTP only",
+    "verification": {
+      "targetedSdkLegacyTests": "22 PASS / 0 FAIL",
+      "serverTypecheck": "PASS",
+      "actualSdkPostgresReplay": "PASS; real disposable PG, scripted model, no browser network",
+      "invalidCallRecorded": true,
+      "correctedDispatches": 1,
+      "approvalProposals": 0,
+      "disposableDatabaseRemoved": true
+    },
+    "userFailedRunUnchanged": true,
+    "deployed": false
+  }
+}

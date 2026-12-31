@@ -75,6 +75,22 @@ function webUrl(raw: string): string | undefined {
 }
 
 /** Pages a tool really returned, read from the formats produced in default-tools.ts. */
+// A saved viewport is new evidence once per source. Repeated captures have
+// different IDs and timestamps but must not defeat the research stall limit.
+export function browserProgressKey(output: string) {
+  const prefix = "Screenshot tersimpan: ";
+  if (output.startsWith(prefix)) {
+    try {
+      const shot = JSON.parse(output.slice(prefix.length));
+      const url = typeof shot.pageUrl === "string" && webUrl(shot.pageUrl);
+      if (url && typeof shot.id === "string" && shot.id) return "capture:" + url;
+    } catch {
+      return undefined;
+    }
+  }
+  return output.match(/^Content-Hash: ([a-f0-9]{64})$/m)?.[1];
+}
+
 export function parseSources(name: string, output: string): SourceLink[] {
   const found: SourceLink[] = [];
   const pattern =

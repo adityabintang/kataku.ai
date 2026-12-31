@@ -1,6 +1,6 @@
 import { getGitCredentials, parseGithubRepoUrl } from "../github";
 import { DaytonaWorkspace } from "./adapters/daytona";
-import { createDaytonaClient, loadDaytonaConfig } from "./daytona-sandbox";
+import { createDaytonaClient, loadDaytonaConfig, validateWorkspaceEndpoint } from "./daytona-sandbox";
 import { type CodingToolEvent, CodingToolRuntime } from "./tools";
 
 let runtime: CodingToolRuntime | undefined;
@@ -20,6 +20,7 @@ export function getCodingRuntime(): CodingToolRuntime {
   const daytona = createDaytonaClient(config);
   runtime = new CodingToolRuntime(
     async (ctx, input) => {
+      validateWorkspaceEndpoint(config.apiUrl);
       // The user's GitHub token is only attached to github.com repositories; any other host is cloned anonymously.
       const isGithub = input.repositoryUrl
         ? parseGithubRepoUrl(input.repositoryUrl) !== null

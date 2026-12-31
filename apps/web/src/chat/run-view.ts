@@ -4,6 +4,7 @@
  */
 import type {
   CommitInfo,
+  BrowserActivity,
   ContextUsage,
   Plan,
   RunEvent,
@@ -13,6 +14,7 @@ import type {
   Todo,
 } from "@kataku/shared-types";
 import type { Change, LiveEvent } from "../CodingLive";
+import { browserProgress } from "@kataku/shared-types";
 
 export type CodingRun = {
   id: string;
@@ -87,6 +89,7 @@ export type RunView = {
   todos?: Todo[];
   subagents: Record<string, Subagent>;
   sources: SourceLink[];
+  browserActivities?: Array<{id:string;at:string;activity:BrowserActivity}>;
   changes: Change[];
   failure?: { message: string; stack?: string };
   active: boolean;
@@ -137,6 +140,7 @@ function eventKey(event: RunEvent): string | null {
     case "tool_started":
     case "tool_finished":
     case "subagent":
+    case "browser_activity":
       return `${event.type}:${event.toolCallId ?? event.at}`;
     case "reasoning":
       return `reasoning:${event.at}`;
@@ -202,6 +206,7 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
   const calls = new Map<string, { started?: RunEvent; finished?: RunEvent }>();
   const reasoning: ReasoningView[] = [];
   const subagents: Record<string, Subagent> = {};
+  const browserActivities:Array<{id:string;at:string;activity:BrowserActivity}>=[];
   let plan: Plan | undefined;
   let todos: Todo[] | undefined;
   let clarificationEvent: RunEvent | undefined;
@@ -215,6 +220,8 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
       calls.set(id, call);
     } else if (event.type === "reasoning" && event.text) {
       reasoning.push({ kind: "reasoning", id: key, text: event.text, durationMs: event.durationMs, streaming: false, at: event.at });
+    } else if(event.type==='browser_activity'&&event.browserActivity) {
+      browserActivities.push({id:event.toolCallId??key,at:event.at,activity:event.browserActivity});
     } else if (event.type === "subagent" && event.subagent) {
       subagents[event.toolCallId ?? event.subagent.id] = event.subagent;
     } else if (event.type === "plan") plan = event.plan;
@@ -280,10 +287,10 @@ export function buildRunView(run: CodingRun, allLive: LiveEvent[], approvals: Ap
     items,
     steps: steps.sort((a, b) => (a.at < b.at ? -1 : 1)),
     clarificationEvent,
-    plan,
-    todos,
+    ...browserProgress([...events.values()], plan, todos),
     subagents,
     sources: [...sources.values()],
+    browserActivities,
     changes: mergeChanges(
       live.filter((event) => event.kind === "diff.applied").flatMap((event) => event.payload.changes ?? []),
     ),

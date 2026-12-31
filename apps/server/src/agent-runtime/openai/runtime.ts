@@ -298,6 +298,7 @@ export class OpenAIAgentRuntime implements AgentRuntime {
           },
           {
             rejectPatch: executeTool,
+            rejectBrowser: executeTool,
             needsApproval: input.approvalBridge
               ? async (call) => {
                   if (!input.approvalBridge!.requiresApproval(call)) return false;

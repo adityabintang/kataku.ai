@@ -1,5 +1,5 @@
 import type { LLMMessage, ToolCall } from "../../llm";
-import { parseSources } from "../../coding/activity";
+import { browserProgressKey, parseSources } from "../../coding/activity";
 import { canonicalArguments } from "../decisions";
 
 function batchSignature(calls: ToolCall[]) {
@@ -9,6 +9,7 @@ function batchSignature(calls: ToolCall[]) {
 /** Rebuild progress from completed tool batches in the current user turn on resume. */
 export class SdkToolProgress {
   private sources = new Set<string>();
+  private browserContent = new Set<string>();
   private lastCalls = "";
   private lastOutputs = "";
   private repeats = 0;
@@ -40,15 +41,23 @@ export class SdkToolProgress {
       signature === this.lastCalls && results === this.lastOutputs ? this.repeats + 1 : 1;
     this.lastCalls = signature;
     this.lastOutputs = results;
-    const before = this.sources.size;
+    const before = this.sources.size + this.browserContent.size;
     for (const call of calls)
       for (const source of parseSources(call.name, outputs.get(call.id) ?? ""))
         this.sources.add(source.url);
+    for (const call of calls)
+      if (call.name === "computer_use") {
+        const output = outputs.get(call.id) ?? "";
+        const evidence = browserProgressKey(output);
+        if (evidence) this.browserContent.add(evidence);
+      }
     const researchOnly = calls.every(
       (call) => call.name === "web_search" || call.name === "computer_use",
     );
     this.dryResearchRounds =
-      researchOnly && before === this.sources.size ? this.dryResearchRounds + 1 : 0;
+      researchOnly && before === this.sources.size + this.browserContent.size
+        ? this.dryResearchRounds + 1
+        : 0;
   }
 
   researchStalled(limit: number) {

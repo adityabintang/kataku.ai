@@ -7,6 +7,7 @@ import { Canvas, Commit, FileTree } from "./outputs";
 import { Card, toolLabel } from "./primitives";
 import { buildGraph, type CodingRun, type ReasoningView, type RunView } from "./run-view";
 import { Marker } from "./thread";
+import { BrowserActivityList, BrowserScreenshots } from "./browser";
 
 function RunState({
   run,
@@ -70,6 +71,7 @@ export function RunActivity({
   return (
     <>
       <RunState run={run} onResume={onResume} busy={busy} />
+      <BrowserActivityList activities={view.browserActivities} />
       {view.plan && <Plan plan={view.plan} active={view.active} />}
       {view.todos && <Queue todos={view.todos} active={view.active} />}
       {view.steps.length > 0 ? (
@@ -110,6 +112,10 @@ export function RunResults({ run, view, agentName }: { run: CodingRun; view: Run
         <Commit key={step.id} commit={step.commit!} />
       ))}
       <Sources sources={view.sources} />
+      {(view.browserActivities?.some((item) => item.activity.screenshotId) ||
+        run.events?.some((item) => item.toolName === "computer_use" && item.args?.action === "screenshot")) && (
+        <BrowserScreenshots runId={run.id} revision={view.browserActivities?.length ?? 0} active={view.active} />
+      )}
       {view.steps.length > 0 && (
         <>
           <button type="button" className="ai-text-button ai-canvas-toggle" aria-expanded={canvas} onClick={() => setCanvas(!canvas)}>

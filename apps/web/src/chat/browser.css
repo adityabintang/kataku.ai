@@ -1,0 +1,111 @@
+.ai-browser-activity {
+  display: grid;
+  gap: 0.5rem;
+  padding-inline-start: 1.25rem;
+  margin-block: 0.75rem;
+  font-size: 0.85rem;
+}
+.ai-browser-activity li {
+  padding-inline-start: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.ai-browser-activity small {
+  display: block;
+  opacity: 0.75;
+}
+.ai-browser-screenshots {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.ai-browser-screenshots:empty {
+  display: none;
+}
+.ai-browser-capture {
+  margin: 1rem 0;
+  min-width: 0;
+}
+.ai-browser-capture figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.ai-browser-capture figcaption small {
+  opacity: 0.75;
+}
+.ai-browser-thumbnail {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+.ai-browser-thumbnail img {
+  display: block;
+  width: 100%;
+  max-width: 36rem;
+  height: auto;
+}
+.ai-browser-capture-actions,
+.ai-browser-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.5rem;
+}
+.ai-browser-capture-actions button,
+.ai-browser-capture-actions a,
+.ai-browser-dialog-actions button,
+.ai-browser-dialog-actions a {
+  min-height: 2.75rem;
+  display: inline-flex;
+  align-items: center;
+}
+.ai-browser-dialog {
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.ai-browser-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+.ai-browser-dialog img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.ai-browser-dialog-actions {
+  position: sticky;
+  top: -1rem;
+  background: var(--color-surface);
+}
+.ai-browser-capture button:focus-visible,
+.ai-browser-capture a:focus-visible {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 3px;
+}
+.ai-browser-dialog-actions span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .ai-browser-dialog {
+    padding: 0.75rem;
+    max-width: calc(100vw - 1rem);
+  }
+  .ai-browser-capture-actions {
+    gap: 0.5rem 1rem;
+  }
+}

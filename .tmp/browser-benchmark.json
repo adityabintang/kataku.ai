@@ -1,0 +1,217 @@
+{
+  "observedAt": "2026-12-31T12:28:05.343Z",
+  "scope": "Real Daytona v2 default development project; 3 fresh sandboxes/engine; identical trusted JS/click/scroll/back/cursor/PNG fixture; alternating order; no model or public-network latency.",
+  "caveats": [
+    "Small sample; not a production performance claim.",
+    "Sampled memory is not an OS peak. CPU utilization retained as provider raw values.",
+    "Cost is an illustrative upper estimate using whole local create-to-confirmed-delete time and base on-demand USD0.101/core-hour + USD0.0162/GiB-hour. Actual CPU type, region, credits and billing intervals differ; image storage/model/R2 excluded.",
+    "Other scoped validation jobs ran concurrently; API scheduling and local orchestration noise are included."
+  ],
+  "pricingSource": "https://www.daytona.com/pricing",
+  "rows": [
+    {
+      "engine": "blood",
+      "sample": 0,
+      "provisioningMs": 2316.8050000000003,
+      "fixtureMs": 4731.979500000001,
+      "cleanupMs": 906.8338000000003,
+      "lifetimeSeconds": 8.4231903,
+      "allocatedCores": 0.5,
+      "allocatedRamGiB": 2,
+      "requestedEphemeralDiskGiB": 3,
+      "fixturePassed": true,
+      "captureBytes": 336131,
+      "metricSamples": 8,
+      "visibleCpuCount": 1,
+      "sampledPeakMemoryBytes": 302845952,
+      "sampledCpuUtilizationRaw": [
+        1,
+        0.9183673469387755,
+        0.6153846153846154,
+        0.02,
+        0,
+        0.21153846153846154,
+        0.16,
+        0
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.00019396735440833335
+    },
+    {
+      "engine": "chromium",
+      "sample": 0,
+      "provisioningMs": 2883.0264000000006,
+      "fixtureMs": 5206.5697,
+      "cleanupMs": 1400.9228000000003,
+      "lifetimeSeconds": 9.988054,
+      "allocatedCores": 1,
+      "allocatedRamGiB": 4,
+      "requestedEphemeralDiskGiB": 5,
+      "fixturePassed": true,
+      "captureBytes": 232675,
+      "metricSamples": 10,
+      "visibleCpuCount": 2,
+      "sampledPeakMemoryBytes": 629932032,
+      "sampledCpuUtilizationRaw": [
+        0.5238095238095238,
+        0.40384615384615385,
+        0.39215686274509803,
+        0.8316831683168316,
+        0.28431372549019607,
+        0.0196078431372549,
+        0.00980392156862745,
+        0.26732673267326734,
+        0.09803921568627451,
+        0.009708737864077669
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.0004600053758888889
+    },
+    {
+      "engine": "chromium",
+      "sample": 1,
+      "provisioningMs": 2887.523799999999,
+      "fixtureMs": 5442.5658,
+      "cleanupMs": 1347.2583999999988,
+      "lifetimeSeconds": 10.090647099999998,
+      "allocatedCores": 1,
+      "allocatedRamGiB": 4,
+      "requestedEphemeralDiskGiB": 5,
+      "fixturePassed": true,
+      "captureBytes": 232675,
+      "metricSamples": 10,
+      "visibleCpuCount": 2,
+      "sampledPeakMemoryBytes": 618295296,
+      "sampledCpuUtilizationRaw": [
+        0.25,
+        0.29411764705882354,
+        0.8571428571428571,
+        0.46078431372549017,
+        0.12871287128712872,
+        0.010101010101010102,
+        0.02,
+        0.40404040404040403,
+        0,
+        0.02
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.00046473035810555547
+    },
+    {
+      "engine": "blood",
+      "sample": 1,
+      "provisioningMs": 2988.3329999999987,
+      "fixtureMs": 4877.884899999997,
+      "cleanupMs": 851.8462999999974,
+      "lifetimeSeconds": 9.063192599999999,
+      "allocatedCores": 0.5,
+      "allocatedRamGiB": 2,
+      "requestedEphemeralDiskGiB": 3,
+      "fixturePassed": true,
+      "captureBytes": 336131,
+      "metricSamples": 8,
+      "visibleCpuCount": 1,
+      "sampledPeakMemoryBytes": 291479552,
+      "sampledCpuUtilizationRaw": [
+        1,
+        0.9807692307692307,
+        0.8076923076923077,
+        0.058823529411764705,
+        0.038461538461538464,
+        0.02,
+        0.39215686274509803,
+        0
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.00020870518515
+    },
+    {
+      "engine": "blood",
+      "sample": 2,
+      "provisioningMs": 2864.7053000000014,
+      "fixtureMs": 4683.444499999998,
+      "cleanupMs": 857.2990999999965,
+      "lifetimeSeconds": 8.8397575,
+      "allocatedCores": 0.5,
+      "allocatedRamGiB": 2,
+      "requestedEphemeralDiskGiB": 3,
+      "fixturePassed": true,
+      "captureBytes": 336131,
+      "metricSamples": 8,
+      "visibleCpuCount": 1,
+      "sampledPeakMemoryBytes": 314982400,
+      "sampledCpuUtilizationRaw": [
+        0.9090909090909091,
+        0.9591836734693877,
+        0.6078431372549019,
+        0.02,
+        0.06,
+        0.19607843137254902,
+        0.1836734693877551,
+        0
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.0002035599713194444
+    },
+    {
+      "engine": "chromium",
+      "sample": 2,
+      "provisioningMs": 2675.3492999999944,
+      "fixtureMs": 4951.400099999999,
+      "cleanupMs": 863.6013999999996,
+      "lifetimeSeconds": 8.870956299999998,
+      "allocatedCores": 1,
+      "allocatedRamGiB": 4,
+      "requestedEphemeralDiskGiB": 5,
+      "fixturePassed": true,
+      "captureBytes": 232675,
+      "metricSamples": 9,
+      "visibleCpuCount": 2,
+      "sampledPeakMemoryBytes": 626388992,
+      "sampledCpuUtilizationRaw": [
+        0.6,
+        0.68,
+        0.7857142857142857,
+        0.1485148514851485,
+        0.0196078431372549,
+        0.010101010101010102,
+        0.25510204081632654,
+        0,
+        0.020202020202020204
+      ],
+      "estimatedUpperComputeUsdBaseOnDemand": 0.00040855682070555546
+    }
+  ],
+  "images": [
+    {
+      "id": "img_Kgnx8sW8aSiZEt2DAZL185",
+      "name": "kataku-browser-light-sdk2-v6",
+      "status": "ready",
+      "bytes": 513282048
+    },
+    {
+      "id": "img_J2cLXoJFftVC3qgLLvVWqC",
+      "name": "kataku-browser-full-sdk2-v6",
+      "status": "ready",
+      "bytes": 2314215424
+    }
+  ],
+  "controllerManifest": {
+    "protocol": 1,
+    "sha256": "ececd76bd72c994f7cd6ac04a7f637c14a521457edd6d8272f32ec650b414d51"
+  },
+  "revision": "local uncommitted changes based on c24aa5a",
+  "medians": [
+    {
+      "engine": "blood",
+      "provisioningMs": 2864.7053000000014,
+      "fixtureMs": 4731.979500000001,
+      "lifetimeSeconds": 8.8397575,
+      "sampledPeakMemoryBytes": 302845952,
+      "illustrativeUpperComputeUsd": 0.0002035599713194444
+    },
+    {
+      "engine": "chromium",
+      "provisioningMs": 2883.0264000000006,
+      "fixtureMs": 5206.5697,
+      "lifetimeSeconds": 9.988054,
+      "sampledPeakMemoryBytes": 626388992,
+      "illustrativeUpperComputeUsd": 0.0004600053758888889
+    }
+  ]
+}

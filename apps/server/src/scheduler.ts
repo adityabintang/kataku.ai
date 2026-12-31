@@ -5,6 +5,13 @@ import { deliverProactive } from "./telegram";
 // Minimal scheduler: every 30s run due one-shot tasks (schedule is ISO datetime) and deliver via home channel.
 export function startScheduler() {
   setInterval(() => {
+    if (process.env.BROWSER_R2_PRIVATE_CONFIRMED === "true")
+      void import("./browser/screenshots")
+        .then(({ sweepBrowserScreenshots }) => sweepBrowserScreenshots())
+        .catch(() => console.warn("Browser screenshot cleanup will retry."));
+    void import("./browser/cleanup")
+      .then(({ sweepBrowserSessionsIfPresent }) => sweepBrowserSessionsIfPresent())
+      .catch(() => console.warn("Browser cleanup scheduler will retry."));
     void sweepProjectSourceCleanup().catch((error) =>
       console.error(
         "Project cleanup scheduler failed",

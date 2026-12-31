@@ -7,8 +7,21 @@ import {
   type Sandbox,
 } from "@daytona/sdk";
 import { fileURLToPath } from "node:url";
+import { WorkspaceError } from "./workspace";
 
 const RETRYABLE_STATUS = new Set([408, 500, 502, 503, 504]);
+const DEFAULT_CODING_API_URL = "https://app.daytona.io/api";
+
+// Reject the v2 cloud root before dispatch. A 404 after create() starts
+// can also come from polling a sandbox that already exists.
+export function validateWorkspaceEndpoint(apiUrl: string): void {
+  if (/^https:\/\/api\.daytona\.com\/*$/i.test(apiUrl.trim())) {
+    throw new WorkspaceError(
+      "invalid_input",
+      `Coding workspaces require DAYTONA_API_URL=${DEFAULT_CODING_API_URL}. Use DAYTONA_V2_API_URL for browser v2.`,
+    );
+  }
+}
 
 export interface DaytonaConfig {
   apiKey: string;
@@ -21,7 +34,7 @@ export function loadDaytonaConfig(env: NodeJS.ProcessEnv = process.env): Daytona
   if (!apiKey) throw new Error("DAYTONA_API_KEY is not set");
   return {
     apiKey,
-    apiUrl: env.DAYTONA_API_URL ?? "https://app.daytona.io/api",
+    apiUrl: env.DAYTONA_API_URL ?? DEFAULT_CODING_API_URL,
     snapshot: env.DAYTONA_SNAPSHOT ?? "daytona-small",
   };
 }

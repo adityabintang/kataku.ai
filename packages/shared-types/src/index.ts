@@ -120,6 +120,11 @@ export interface ChatResponse {
 /* Activity recorded for a chat run. Persisted in coding_runs.events and streamed live. */
 export type StepStatus = "running" | "done" | "failed" | "approval_required" | "rejected" | "expired";
 export type SourceLink = { url: string; title: string };
+export { browserProgress } from "./browser-progress";
+export type BrowserActivity = {
+  engine:'http'|'blood'|'chromium';action:string;url?:string;title?:string;durationMs:number;
+  fallbackReason?:string;screenshotId?:string;width?:number;height?:number;
+};
 export type PlanStatus = "pending" | "in_progress" | "completed";
 export type Plan = { title: string; steps: { title: string; status: PlanStatus }[] };
 export type Todo = { content: string; status: PlanStatus };
@@ -192,9 +197,11 @@ export type RunEvent = {
     | "plan"
     | "queue"
     | "clarification"
-    | "subagent";
+    | "subagent"
+    | "browser_activity";
   at: string;
   toolName?: string;
+  browserActivity?: BrowserActivity;
   toolCallId?: string;
   status?: string;
   detail?: string;

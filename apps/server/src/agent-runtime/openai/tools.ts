@@ -8,6 +8,8 @@ import { recoveryPauseFrom } from "../decisions";
 export interface ToolAdapterHooks {
   /** Persist validation failures under the original call ID without dispatching a mutation. */
   rejectPatch?: (call: ToolCall, output: string) => Promise<string>;
+  /** Record invalid read-only browser calls without dispatching or preparing approval. */
+  rejectBrowser?: (call: ToolCall, output: string) => Promise<string>;
   needsApproval?: (call: ToolCall) => Promise<boolean>;
   before?: (call: ToolCall) => Promise<void>;
   after?: (call: ToolCall, output: string, error?: unknown) => Promise<void>;
@@ -46,17 +48,13 @@ export function createSdkTools(
             input.signal?.throwIfAborted();
             if (input.isToolEnabled && !input.isToolEnabled(definition.name))
               throw new Error("Approval tool is unavailable in the current project or workspace");
-            if (
-              !callId ||
-              !args ||
-              typeof args !== "object" ||
-              Array.isArray(args)
-            ) {
+            if (!callId || !args || typeof args !== "object" || Array.isArray(args)) {
               throw new Error(`Invalid approval arguments for tool ${definition.name}`);
             }
             if (!valid(args)) {
               // Only the rejection path below can handle this call. No proposal is created.
               if (definition.name === "apply_patch" && hooks.rejectPatch) return false;
+              if (definition.name === "computer_use") return false;
               throw new Error(`Invalid approval arguments for tool ${definition.name}`);
             }
             return hooks.needsApproval!({
@@ -71,17 +69,18 @@ export function createSdkTools(
         const sdkCall = details?.toolCall;
         if (!sdkCall?.callId || sdkCall.name !== definition.name)
           throw new Error("Tool call identity mismatch");
-        if (
-          !args ||
-          typeof args !== "object" ||
-          Array.isArray(args)
-        ) {
+        if (!args || typeof args !== "object" || Array.isArray(args)) {
           throw new Error(`Invalid arguments for tool ${definition.name}`);
         }
         const invalid = !valid(args);
-        const reject = invalid && definition.name === "apply_patch" ? hooks.rejectPatch : undefined;
-        if (invalid && !reject)
-          throw new Error(`Invalid arguments for tool ${definition.name}`);
+        const reject = invalid
+          ? definition.name === "apply_patch"
+            ? hooks.rejectPatch
+            : definition.name === "computer_use"
+              ? (hooks.rejectBrowser ?? (async (_call: ToolCall, output: string) => output))
+              : undefined
+          : undefined;
+        if (invalid && !reject) throw new Error(`Invalid arguments for tool ${definition.name}`);
         const call: ToolCall = {
           id: sdkCall.callId,
           name: definition.name,
@@ -97,13 +96,19 @@ export function createSdkTools(
           // The closure carries current organization/user/project/workspace permissions.
           // Do not replace this with a direct SDK workspace or service invocation.
           output = reject
-            ? await reject(call, JSON.stringify({
-                ok: false,
-                error: {
-                  code: "invalid_input",
-                  message: 'No edits applied. Resubmit apply_patch with only ops (1–50 items). Each item needs type and path. Example: {"ops":[{"type":"replace","path":"file.txt","oldText":"before","newText":"after"}]}. For write include content. For delete use type and path.',
-                },
-              }))
+            ? await reject(
+                call,
+                JSON.stringify({
+                  ok: false,
+                  error: {
+                    code: "invalid_input",
+                    message:
+                      definition.name === "computer_use"
+                        ? "No browser action executed. Resubmit computer_use using the advertised schema and only fields for that action. open_url accepts action and url only. fullPage is only for screenshot and must be false. Never submit forms, log in, transfer site files or execute JavaScript."
+                        : 'No edits applied. Resubmit apply_patch with only ops (1–50 items). Each item needs type and path. Example: {"ops":[{"type":"replace","path":"file.txt","oldText":"before","newText":"after"}]}. For write include content. For delete use type and path.',
+                  },
+                }),
+              )
             : await input.runTool(call);
         } catch (error) {
           if (recoveryPauseFrom(error)) throw error;

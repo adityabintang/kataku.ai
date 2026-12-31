@@ -9,6 +9,7 @@ import { inlineAgentWorker } from "./agent-runtime/inline";
 import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
+import { browserRoutes } from "./browser/routes";
 import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
 import {
   activeLeaf,
@@ -882,6 +883,7 @@ app.post("/api/agents/:id/tasks", requireAuth, requireOrg, async (c) => {
 // ---------- Chat / conversations ----------
 app.route("/", projectRoutes);
 app.route("/", artifactRoutes);
+app.route("/", browserRoutes);
 app.get("/api/agents/:id/conversations", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
   const agent = await getOwnedAgent(u.id, c.get("orgId"), c.req.param("id")!);

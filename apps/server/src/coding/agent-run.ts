@@ -4,6 +4,7 @@ import { estimateTokens } from "../agent-runtime/context";
 import type { LLMMessage, LLMProvider, ReasoningEffort, ToolCall, ToolDef } from "../llm";
 import {
   builtinFailed,
+  browserProgressKey,
   commitFromOutput,
   errorStack,
   parseSources,
@@ -452,6 +453,10 @@ export async function runCodingAgentLoop(
           if (status === "failed") webFailures++;
           // Opening a search result is progress even if the URL was already listed.
           for (const source of sources) research.add(call.name + ":" + source.url);
+          if (call.name === "computer_use" && status === "done") {
+            const evidence = browserProgressKey(output);
+            if (evidence) research.add("browser:" + evidence);
+          }
         }
         const commit = status === "done" ? commitFromOutput(call.name, output) : undefined;
         const summary = clarification ? {} : summarizeToolOutput(output);

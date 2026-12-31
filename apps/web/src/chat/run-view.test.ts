@@ -15,6 +15,45 @@ const started = (id: string, toolName: string, second: number): RunEvent =>
 const finished = (id: string, toolName: string, status: string, second: number): RunEvent =>
   ({ type: "tool_finished", toolCallId: id, toolName, status, at: at(second) });
 
+test('browser activity is identical on SSE replay and stored history without duplicates',()=>{
+  const event:RunEvent={type:'browser_activity',toolCallId:'capture-1',at:at(1),browserActivity:{engine:'blood',action:'screenshot',url:'https://example.com/',title:'Example',durationMs:23,screenshotId:'shot-1',width:1440,height:900}};
+  const replay=buildRunView({id:'r',status:'running',events:[event]},[live(1,'activity',event)]);
+  const stored=buildRunView({id:'r',status:'completed',events:[event]},[]);
+  expect(replay.browserActivities).toEqual(stored.browserActivities);
+  expect(stored.browserActivities).toHaveLength(1);
+  expect(stored.browserActivities?.[0]?.activity.screenshotId).toBe('shot-1');
+});
+
+test("browser plan and queue advance together on success and survive stale SSE replay", () => {
+  const labels = ["Buka https://example.com/ di browser", "Klik Next ke halaman kedua",
+    "Scroll ke bawah dan baca konten", "Ambil screenshot halaman kedua dan URL sumber", "Kirim laporan"];
+  const events: RunEvent[] = [
+    { type: "plan", at: at(0), plan: { title: "Research", steps: labels.map(title => ({ title, status: "pending" })) } },
+    { type: "queue", at: at(0), todos: labels.map(content => ({ content, status: "pending" })) },
+  ];
+  const run = { id: "r", status: "running", events };
+  const count = (view: ReturnType<typeof buildRunView>) => [
+    view.plan?.steps.filter(s => s.status === "completed").length,
+    view.todos?.filter(s => s.status === "completed").length,
+  ];
+  const stream: LiveEvent[] = [];
+  for (const [i, action] of ["open_url", "click", "scroll", "screenshot", "screenshot"].entries()) {
+    const id = String(i);
+    const activity: RunEvent = { type: "browser_activity", at: at(i + 1), toolCallId: id,
+      browserActivity: { engine: "blood", action, durationMs: 10,
+        url: i ? "https://example.com/page/2/" : "https://example.com/",
+        screenshotId: action === "screenshot" ? "png" : undefined } };
+    const result = { ...finished(id, "computer_use", i === 3 ? "failed" : "done", i + 1), output: "Halaman: Example" };
+    stream.push(live(i * 2, "activity", activity), live(i * 2 + 1, "tool.completed", result));
+    const expected = [1, 2, 3, 3, 4][i];
+    expect(count(buildRunView(run, stream))).toEqual([expected, expected]);
+  }
+  const stored = { ...run, status: "completed", events: [...events, ...stream.map(e => e.payload as unknown as RunEvent)] };
+  expect(count(buildRunView(stored, []))).toEqual([4, 4]);
+  expect(count(buildRunView(stored, stream))).toEqual([4, 4]);
+  expect(count(buildRunView(run, []))).toEqual([0, 0]);
+});
+
 test("stored and live copies of an event collapse and the newest wins", () => {
   const view = buildRunView(
     { id: "r", status: "completed", events: [started("a", "git_push", 1), finished("a", "git_push", "done", 5)] },

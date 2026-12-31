@@ -124,8 +124,13 @@ function readableLegacyToolMessage(input: string): string | null {
   return `${heading}\n\n${fenceTerminalBlocks(body)}`;
 }
 
+export const internalToolMarkup = /<\/?[｜|]DSML[｜|]\s*(?:calls|invoke|parameter|tool_calls)\b/i;
+
 export function normalizeMarkdownAnswer(input: string): string {
   const cleaned = stripTerminalControls(input).trim();
+  // Historical assistant messages can contain serialized calls in place of prose.
+  if (/^(?:[\s*]*Hasil sementara[\s*]*)?<[/]?[｜|]DSML[｜|]/i.test(cleaned))
+    return "Model tidak menghasilkan rangkuman yang dapat ditampilkan. Lihat hasil alat dan sumber di percakapan ini.";
   if (!cleaned) return "";
   const legacy = readableLegacyToolMessage(cleaned);
   const raw = (legacy ?? cleaned).replace(/\r\n?/g, "\n").trim();
