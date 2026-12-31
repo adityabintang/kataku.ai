@@ -6,7 +6,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
 import { inlineAgentWorker } from "./agent-runtime/inline";
-import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, supersededFailure } from "./agent-runtime/queue";
+import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
 import { ArtifactError, artifactReferenceLimit, loadArtifactReferences, loadMessageArtifacts } from "./artifacts";
@@ -1350,6 +1350,16 @@ app.get("/api/coding-runs/:id", requireAuth, requireOrg, async (c) => {
     patchReviewRequired: patch_review,
     canResume: !patch_review && approval_resume_safe && row.checkpoint_version > 0 && ["failed", "paused", "waiting_input"].includes(row.status),
   });
+});
+
+app.post("/api/coding-runs/:id/skip-clarification", requireAuth, requireOrg, async (c) => {
+  const skipped = await skipClarification({
+    organizationId: c.get("orgId"),
+    userId: c.get("user").id,
+    runId: c.req.param("id")!,
+  });
+  if (!skipped) return c.json({ error: "Pertanyaan ini sudah tidak menunggu jawaban." }, 409);
+  return c.json({ ok: true, status: "cancelled" });
 });
 
 app.post("/api/coding-runs/:id/resume", requireAuth, requireOrg, async (c) => {

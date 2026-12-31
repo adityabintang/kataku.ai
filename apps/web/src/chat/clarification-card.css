@@ -1,0 +1,175 @@
+.kataku-clarification {
+  min-width: 0;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-m);
+}
+
+.kataku-clarification-main {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+}
+
+.kataku-clarification h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: -0.15px;
+  overflow-wrap: anywhere;
+}
+
+.kataku-clarification form {
+  display: grid;
+  gap: 14px;
+}
+
+.kataku-clarification fieldset {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kataku-clarification-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 10px;
+  border-radius: var(--radius-s);
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.kataku-clarification-option:has(input:checked) {
+  background: var(--color-surface-muted);
+}
+
+.kataku-clarification-option input {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: none;
+  margin: 1px 0 0;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.kataku-clarification-option input:checked {
+  border: 5px solid var(--color-accent-text);
+}
+
+.kataku-clarification-option-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kataku-clarification-option-description {
+  color: var(--color-ink-secondary);
+}
+
+.kataku-clarification-option input:focus-visible,
+.kataku-clarification-input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.kataku-clarification-custom {
+  display: grid;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.kataku-clarification-input-label {
+  margin-inline-start: 38px;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.kataku-clarification-input {
+  width: calc(100% - 38px);
+  margin-inline-start: 38px;
+  min-height: 44px;
+  font-size: 13px;
+}
+
+.kataku-clarification-skip-note {
+  margin: 0;
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.kataku-clarification-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.kataku-clarification-skip {
+  min-height: 44px;
+  color: var(--color-ink-secondary);
+}
+
+.kataku-clarification-submit {
+  min-width: 72px;
+  min-height: 44px;
+  padding-inline: 16px;
+}
+
+.kataku-clarification-result {
+  display: grid;
+  gap: 5px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-ink-secondary);
+  font-size: 12px;
+}
+
+.kataku-clarification-result p {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.kataku-clarification.is-skipped .kataku-clarification-main {
+  padding-block: 14px;
+}
+
+@media (hover: hover) {
+  .kataku-clarification-option:hover {
+    background: var(--color-background);
+  }
+}
+
+@media (max-width: 480px) {
+  .kataku-clarification-main {
+    padding: 14px 12px;
+  }
+
+  .kataku-clarification-actions {
+    margin-inline: -12px;
+    padding: 12px 12px 0;
+  }
+}

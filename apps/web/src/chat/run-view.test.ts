@@ -27,6 +27,30 @@ test("stored and live copies of an event collapse and the newest wins", () => {
   expect(view.steps.map((step) => [step.id, step.status])).toEqual([["a", "done"]]);
 });
 
+test("the latest structured clarification replaces its pending copy", () => {
+  const question: RunEvent = {
+    type: "clarification",
+    toolCallId: "ask-1",
+    at: at(1),
+    clarification: {
+      question: "Which platform?",
+      options: [{ label: "Web" }, { label: "Mobile" }],
+      allowCustom: true,
+      status: "pending",
+    },
+  };
+  const answered: RunEvent = {
+    ...question,
+    at: at(2),
+    clarification: { ...question.clarification!, status: "answered" },
+  };
+  const view = buildRunView(
+    { id: "r", status: "queued", events: [question] },
+    [live(1, "activity", answered)],
+  );
+  expect(view.clarificationEvent?.clarification?.status).toBe("answered");
+});
+
 test("an unfinished step is running only while the run is, and never reported as done", () => {
   const events = [started("a", "file_read", 1), started("p", "update_plan", 2)];
   expect(buildRunView({ id: "r", status: "running", events }, []).steps.map((step) => step.status)).toEqual(["running"]);

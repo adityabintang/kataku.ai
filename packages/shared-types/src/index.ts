@@ -169,9 +169,12 @@ export type Subagent = {
   durationMs?: number;
   sources?: SourceLink[];
 };
+export type ClarificationOption = { label: string; description?: string; recommended?: boolean };
 export type Clarification = {
   question: string;
-  options: { label: string; description?: string; recommended?: boolean }[];
+  options: ClarificationOption[];
+  allowCustom?: boolean;
+  status?: "pending" | "answered" | "skipped";
 };
 
 export type RunEvent = {
@@ -188,6 +191,7 @@ export type RunEvent = {
     | "usage"
     | "plan"
     | "queue"
+    | "clarification"
     | "subagent";
   at: string;
   toolName?: string;

@@ -444,6 +444,12 @@ function Dashboard({
   const [newAgentName, setNewAgentName] = useState("");
   const [sending, setSending] = useState(false);
   const [mobileTab, setMobileTab] = useState<"agents" | "chat">("chat");
+  const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const updateViewportWidth = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", updateViewportWidth);
+    return () => window.removeEventListener("resize", updateViewportWidth);
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
@@ -560,6 +566,20 @@ function Dashboard({
       setCodingRuns(current => current.map(item => item.id === run.id ? resumed : item));
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      setRunActionId(null);
+    }
+  }
+  async function skipClarification(run: CodingRun) {
+    setErr("");
+    setRunActionId(run.id);
+    const version = viewVersion.current;
+    try {
+      await api(`/api/coding-runs/${run.id}/skip-clarification`, { method: "POST" });
+      setActiveRuns(current => current.filter(item => item.id !== run.id));
+      if (version === viewVersion.current && activeConvId) await refreshThread(activeConvId, version);
+    } catch (error) {
+      if (version === viewVersion.current) setErr((error as Error).message);
     } finally {
       setRunActionId(null);
     }
@@ -1334,6 +1354,11 @@ function Dashboard({
   const filteredConvs = convs.filter((c: Any) =>
     (c.title ?? "Percakapan").toLowerCase().includes(convQuery.trim().toLowerCase()),
   );
+  const maxProjectPanelWidth = Math.max(
+    320,
+    viewportWidth - 56 - (sidebarOpen ? sidebarWidth + 12 : 0) - 280 - 12 - 8,
+  );
+  const visibleProjectPanelWidth = Math.min(projectPanelWidth, maxProjectPanelWidth);
   const agentIndex = agent
     ? Math.max(
         0,
@@ -1367,12 +1392,13 @@ function Dashboard({
       ref={layoutRef}
       data-sidebar-closed={!sidebarOpen || undefined}
       data-mobile-tab={mobileTab}
+      data-sidebar-open={sidebarOpen}
       data-project-open={showProject || undefined}
       style={{
         "--rail-width": `${railWidth}px`,
         "--handle-width": `${handleWidth}px`,
         "--sidebar-width": `${sidebarWidth}px`,
-        "--project-panel-width": `${projectPanelWidth}px`,
+        "--project-panel-width": `${visibleProjectPanelWidth}px`,
       } as React.CSSProperties}
     >
       <div className="rail" aria-label="Agent">
@@ -1950,6 +1976,8 @@ function Dashboard({
               continuation={continuation}
               onDecide={decideShellApproval}
               onResume={resumeRun}
+              onAnswerClarification={(run, answer) => void resumeRun(run, answer)}
+              onSkipClarification={(run) => void skipClarification(run)}
               onStopCommand={stopCommand}
               onOpenArtifact={openArtifact}
               onRetry={(messageId) => void send(undefined, { retryMessageId: messageId })}
@@ -2263,7 +2291,7 @@ function Dashboard({
           <PanelResizeHandle
             label="Ubah lebar panel proyek"
             edge="right"
-            value={projectPanelWidth}
+            value={visibleProjectPanelWidth}
             min={320}
             max={projectMax}
             onChange={width => setRequestedWidth(width === projectMax ? "max" : width)}

@@ -13,6 +13,7 @@ function threadProps(): ThreadProps {
     runs: [], approvals: [], live: [], skillNames: [], draft: "", sending: false, busy: false,
     decidingId: null, runActionId: null, continuation: null,
     onDecide() {}, onResume() {}, onStopCommand() {}, onOpenArtifact() {},
+    onAnswerClarification() {}, onSkipClarification() {},
     onRetry() {}, onEdit() {}, onRestore() {}, onSelectVersion() {},
   };
 }

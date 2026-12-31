@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setActiveLeaf } from "../branches";
 import { decryptSecret, encryptSecret, sha256 } from "../crypto";
 import { sql, withTenant } from "../db";
+import type { RunEvent } from "@kataku/shared-types";
 import type { AgentCheckpointState, LeasedRun, TokenUsage } from "./types";
 import { agentRuntimeConfig, runtimeForOrganization } from "./config";
 import { parseRuntimeName, type AgentRuntimeName } from "./runtime";
@@ -592,7 +593,7 @@ export async function resumeRun(input: {
       AND organization_id=${input.organizationId} AND user_id=${input.userId} FOR UPDATE`;
     if (!conversation) return false;
     const runs = await tx<any[]>`
-      SELECT id, runtime, conversation_id, agent_id, checkpoint_version, persistent, status
+      SELECT id, runtime, conversation_id, agent_id, checkpoint_version, persistent, status, events
       FROM coding_runs
       WHERE id=${input.runId}
         AND organization_id=${input.organizationId}
@@ -606,6 +607,9 @@ export async function resumeRun(input: {
     const run = runs[0];
     const instruction = input.instruction?.trim();
     if (!run || (run.status === "waiting_input" && !instruction)) return false;
+    const events = (run.events ?? []) as RunEvent[];
+    const pendingClarificationIndex = events.findIndex(event =>
+      event.type === "clarification" && event.clarification?.status === "pending");
     // An approval may still be running or have lost its response after an external effect.
     // A generic resume is not proof that applying it again is safe.
     const [unresolvedApproval] = await tx`SELECT id FROM shell_approvals
@@ -667,11 +671,20 @@ export async function resumeRun(input: {
           ${encodeCheckpoint(state)}, ${checkpoint.project_revision}
         )`;
     }
+    if (instruction && pendingClarificationIndex >= 0) {
+      const event = events[pendingClarificationIndex]!;
+      events[pendingClarificationIndex] = {
+        ...event,
+        at: new Date().toISOString(),
+        clarification: { ...event.clarification!, status: "answered" },
+      };
+    }
     // A clarification answer starts a new chat turn, even though the same run continues.
     const messageId = message?.id ?? null;
     const updated = await tx<any[]>`
       UPDATE coding_runs
       SET prompt_message_id=COALESCE(${messageId}::uuid, prompt_message_id),
+          events=${tx.json(JSON.parse(JSON.stringify(events)))},
           assistant_message_id=CASE WHEN ${messageId}::uuid IS NULL THEN assistant_message_id ELSE NULL END,
           status=CASE WHEN persistent THEN 'queued' ELSE 'running' END, retry_at=NULL, failure_code=NULL, error=NULL,
           completion_reason=NULL, completed_at=NULL, stop_requested_at=NULL, provider_retry_count=0,
@@ -716,6 +729,59 @@ export async function resumeRun(input: {
             stopRequestedAt: null,
           } satisfies LeasedRun,
         };
+  });
+}
+
+export async function skipClarification(input: {
+  organizationId: string;
+  userId: string;
+  runId: string;
+}): Promise<boolean> {
+  return withTenant(input.organizationId, input.userId, async (tx) => {
+    const runs = await tx<any[]>`
+      SELECT id, conversation_id, events
+      FROM coding_runs
+      WHERE id=${input.runId}
+        AND organization_id=${input.organizationId}
+        AND user_id=${input.userId}
+        AND status='waiting_input'
+      FOR UPDATE`;
+    if (!runs[0]) return false;
+    const events = (runs[0].events ?? []) as RunEvent[];
+    const index = events.findIndex(
+      (event) => event.type === "clarification" && event.clarification?.status === "pending",
+    );
+    if (index < 0) return false;
+    const event = events[index]!;
+    events[index] = {
+      ...event,
+      at: new Date().toISOString(),
+      clarification: { ...event.clarification!, status: "skipped" },
+    };
+    const stopped = await tx<any[]>`
+      UPDATE coding_runs
+      SET events=${tx.json(JSON.parse(JSON.stringify(events)))},
+          status='cancelled',
+          stop_requested_at=COALESCE(stop_requested_at, now()),
+          completion_reason='Klarifikasi dilewati oleh pengguna.',
+          completed_at=now(),
+          lease_owner=NULL,
+          lease_expires_at=NULL,
+          updated_at=now()
+      WHERE id=${input.runId}
+        AND organization_id=${input.organizationId}
+        AND user_id=${input.userId}
+        AND status='waiting_input'
+      RETURNING id`;
+    if (!stopped[0]) return false;
+    await tx`
+      INSERT INTO coding_run_events (
+        conversation_id, organization_id, user_id, run_id, kind, payload
+      ) VALUES (
+        ${runs[0].conversation_id}, ${input.organizationId}, ${input.userId}, ${input.runId},
+        'run.cancelled', ${tx.json({ reason: "Klarifikasi dilewati oleh pengguna." })}
+      )`;
+    return true;
   });
 }
 
