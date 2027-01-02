@@ -225,6 +225,8 @@ export async function simulate(job: Job, interrupt?: () => Promise<never>) {
       !JSON.stringify(spans).includes("FI_DUMMY_7391");
     return {
       run,
+      organization_id: ctx.organizationId,
+      user_id: ctx.userId,
       spans,
       timings,
       duration,

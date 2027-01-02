@@ -8,6 +8,7 @@ import { dataset, development, heldOut } from "./catalog";
 import { record, report } from "./eval";
 import { BatchQueue, collector, qualityConfig } from "./export";
 import { restrictFetch } from "./network";
+import { evaluationSpan } from "./observe";
 import { type Job, simulate } from "./simulate";
 
 const { values: args } = parseArgs({
@@ -134,11 +135,20 @@ try {
           if (previous && previous !== signature) throw new Error("Trace changed fixture result");
           previous = signature;
           if (i < 0) continue;
-          for (const span of spans) (fixture.id === "collector-down" ? offline : queue)?.push(span);
+          const started = performance.now();
           const score =
             args.eval || config.evaluate
               ? record(db, fixture, runId, evidence.statuses.length + Number(resumed), evidence)
               : undefined;
+          if (score && spans[0]) {
+            spans.push(evaluationSpan(spans[0].traceId, "rules-1", score, started, {
+              created_at: new Date().toISOString(),
+              mode: fixture.mode,
+              organization_id: result.organization_id,
+              user_id: result.user_id,
+            }));
+          }
+          for (const span of spans) (fixture.id === "collector-down" ? offline : queue)?.push(span);
           if (score && score.verdict !== fixture.label) process.exitCode = 1;
           if (args.spans) output({ runId, spans });
           rows.push({ trace, result });

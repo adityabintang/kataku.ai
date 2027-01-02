@@ -1,5 +1,7 @@
 import { sql } from "../../db";
 import { qualityControl } from "./control";
+import { evaluationSpan, runtimeQueue, sampledTrace } from "./observe";
+import { agentQuality } from "./settings";
 export const evaluatorVersion = "live-rules-1";
 export type LiveEvidence = {
   status: string;
@@ -49,7 +51,7 @@ export function evaluateLive(e: LiveEvidence) {
 export async function evaluateFinishedRuns(limit = 20) {
   if (!qualityControl.evaluating) return 0;
   const rows = await sql`
- SELECT r.id,r.organization_id,r.user_id,r.checkpoint_version,r.status,p.chat_mode AS mode,r.events,m.content
+ SELECT r.id,r.organization_id,r.user_id,r.checkpoint_version,r.status,p.chat_mode AS mode,r.events,m.content,a.quality_settings
  FROM coding_runs r LEFT JOIN messages m ON m.id=r.assistant_message_id
  JOIN messages p ON p.id=r.prompt_message_id AND p.source='dashboard'
  JOIN agents a ON a.id=r.agent_id AND a.organization_id=r.organization_id AND a.owner_user_id=r.user_id
@@ -65,6 +67,7 @@ export async function evaluateFinishedRuns(limit = 20) {
           .filter((e) => e.type === "tool_finished")
           .map((e) => ({ name: e.toolName, status: e.status }))
       : [];
+    const started = performance.now();
     const result = evaluateLive({
       status: row.status,
       mode: row.mode ?? "chat",
@@ -75,8 +78,19 @@ export async function evaluateFinishedRuns(limit = 20) {
    (run_id,organization_id,user_id,checkpoint_version,evaluator,mode,verdict,reason,checks)
    VALUES(${row.id},${row.organization_id},${row.user_id},${row.checkpoint_version},${evaluatorVersion},
    ${row.mode ?? "chat"},${result.verdict},${result.reason},${sql.json(result.checks)})
-   ON CONFLICT DO NOTHING RETURNING run_id`;
+   ON CONFLICT DO NOTHING RETURNING mode,organization_id,user_id,
+   to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at`;
     written += inserted.length;
+    if (!inserted.length || !runtimeQueue) continue;
+    const settings = agentQuality(row.quality_settings, row.organization_id);
+    if (!settings.trace || !settings.evaluate) continue;
+    const trace = sampledTrace(row.organization_id, row.id, process.env.FI_SECRET_KEY ?? "", settings.sampleRate);
+    if (trace) {
+      const { created_at, mode, organization_id, user_id } = inserted[0];
+      runtimeQueue.push(evaluationSpan(trace, evaluatorVersion, result, started, {
+        created_at, mode, organization_id, user_id,
+      }));
+    }
   }
   return written;
 }

@@ -46,6 +46,45 @@ const id = () => randomBytes(8).toString("hex");
 type Attributes = Span["attributes"];
 type Pilot = { tenant?: string; rate: number; key?: string; sink?: Sink };
 
+export function sampledTrace(tenant: string, run: string, key: string, rate: number) {
+  if (!key || !(rate > 0 && rate <= 1)) return;
+  const trace = identity(tenant, run, key);
+  return parseInt(trace.slice(0, 8), 16) / 2 ** 32 < rate ? trace : undefined;
+}
+
+type Score = { verdict: string; reason: string };
+export function evaluationSpan(
+  traceId: string,
+  evaluator: string,
+  result: Score & { checks?: (Score & { rule: string })[] },
+  started: number,
+  metadata: { created_at: string; mode: string; organization_id: string; user_id: string },
+): Span {
+  return {
+    traceId,
+    spanId: id(),
+    name: "evaluation",
+    startTimeUnixNano: nano(performance.timeOrigin + started),
+    endTimeUnixNano: nano(performance.timeOrigin + performance.now()),
+    // A failed check is a valid evaluation, not a telemetry error.
+    status: { code: 1 },
+    attributes: [
+      attribute("eval.evaluator", evaluator),
+      attribute("eval.verdict", result.verdict),
+      attribute("eval.reason", result.reason),
+      attribute("eval.checks", JSON.stringify(result.checks ?? [])),
+      attribute("eval.created_at", metadata.created_at),
+      attribute("eval.mode", metadata.mode),
+      attribute("eval.organization_id", metadata.organization_id),
+      attribute("eval.user_id", metadata.user_id),
+      ...(result.checks ?? []).flatMap(check => [
+        attribute(`eval.${check.rule}.verdict`, check.verdict),
+        attribute(`eval.${check.rule}.reason`, check.reason),
+      ]),
+    ],
+  };
+}
+
 export function observe(
   runtime: AgentRuntime,
   input: AgentRuntimeInput,
@@ -66,9 +105,8 @@ export function observe(
     ctx.organizationId !== pilot.tenant
   )
     return runtime.run(input);
-  const trace = identity(ctx.organizationId, ctx.runId, pilot.key);
-  // Stable bucket on both workers, independent of process and attempt.
-  if (parseInt(trace.slice(0, 8), 16) / 2 ** 32 >= pilot.rate) return runtime.run(input);
+  const trace = sampledTrace(ctx.organizationId, ctx.runId, pilot.key, pilot.rate);
+  if (!trace) return runtime.run(input);
   return attempt(runtime, input, trace, pilot.sink);
 }
 

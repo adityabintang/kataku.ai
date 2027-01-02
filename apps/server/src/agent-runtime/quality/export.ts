@@ -3,7 +3,7 @@ export type Span = {
   traceId: string;
   spanId: string;
   parentSpanId?: string;
-  name: "attempt" | "model" | "tool" | "checkpoint" | "approval" | "recovery";
+  name: "attempt" | "model" | "tool" | "checkpoint" | "approval" | "recovery" | "evaluation";
   startTimeUnixNano: string;
   endTimeUnixNano: string;
   status: { code: number };

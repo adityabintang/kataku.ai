@@ -2,6 +2,16 @@
 
 Gunakan PowerShell dari E:\kataku.ai. Terminal server, web, worker dan tunnel tetap terbuka selama uji aplikasi. Terminal quality menjalankan perintah sampai selesai. Panduan ini disusun dari perintah dan implementasi saat ini. Menulis panduan ini tidak menjalankan ulang pengujian.
 
+## Memeriksa hasil evaluasi di Future AGI
+
+Span evaluasi dashboard memuat `eval.checks` sebagai array dalam teks JSON, `eval.created_at` dalam UTC, `eval.mode`, serta UUID asli `eval.organization_id` dan `eval.user_id` dari PostgreSQL. Pengguna yang bisa membaca trace di proyek Future AGI juga bisa melihat kedua UUID tersebut. Simulator memakai ID sintetis dan checks kosong karena hanya menghasilkan satu verdict.
+
+Aktifkan Trace Future AGI dengan sampling 100% dan Evaluasi otomatis untuk agent uji. Setelah run selesai, buka trace di Observe pada proyek FI_PROJECT_NAME. Cari span `evaluation` dan periksa atribut `eval.evaluator`, `eval.verdict`, `eval.reason` serta `eval.execution.verdict`, `eval.tool_consistency.verdict` dan `eval.task_correctness.verdict`. Pemeriksaan juga punya atribut reason. Skor ini dihitung Kataku dan ditampilkan sebagai atribut span.
+
+Untuk simulator, jalankan `bun run quality --case document --path worker --collector --eval` dari apps/server. Cari traceId yang dicetak di terminal. Harapkan `eval.verdict=pass` dan `eval.reason=matched`. Tanpa --collector, simulator tetap lokal.
+
+Ekspor otomatis mengikuti pengaturan agent saat evaluasi disimpan dan sampling yang sama dengan runtime. Hanya hasil baru yang masuk antrean. Jika collector tidak tersedia, hasil lokal tetap tersimpan dan tidak dikirim ulang otomatis.
+
 ## Persiapan
 
 Pastikan PostgreSQL lokal aktif dan migrasi aplikasi sudah diterapkan. Masuk sebagai pemilik agent di organisasi uji. Trace bisa diaktifkan dari dashboard tanpa mengubah KATAKU_SYNTHETIC_ORG_ID. Di luar organisasi pilot, nilai Trace lama tetap nonaktif sampai kamu mencentang dan menyimpannya.
