@@ -3,6 +3,62 @@ import { protect, configuredPolicy, decisions, type Policy } from "./protect";
 import { OpenAIAgentRuntime } from "../openai/runtime";
 import { scriptedProvider } from "../testing/scripted-provider";
 import { calibration } from "./calibration";
+test("split output is held until final check while monitor streams every chunk", async () => {
+  for (const mode of ["monitor", "enforce"] as const) {
+    let published = "";
+    const runtime = protect(
+      {
+        name: "openai-agents",
+        resume: async () => {
+          throw Error("unused");
+        },
+        run: async (input) => {
+          await input.onModelText?.("FI_DUM");
+          await input.onModelText?.("MY_7391");
+          return {
+            status: "completed",
+            content: "FI_DUMMY_7391",
+            messages: [],
+            toolEvents: [],
+            rounds: 1,
+          };
+        },
+      },
+      {
+        mode,
+        rules: [
+          {
+            id: "secret",
+            boundary: "output",
+            action: "deny",
+            check: (t) => t.includes("FI_DUMMY_7391"),
+          },
+        ],
+        enabled: new Set(["secret"]),
+        limit: 100,
+      },
+    );
+    const operation = runtime.run({
+      messages: [],
+      tools: [],
+      provider: scriptedProvider([]).provider,
+      model: "fixture",
+      apiKey: "",
+      maxRounds: 1,
+      runTool: async () => "ok",
+      onModelText: async (t) => {
+        published += t;
+      },
+    });
+    if (mode === "enforce") {
+      await expect(operation).rejects.toThrow();
+      expect(published).toBe("");
+    } else {
+      await operation;
+      expect(published).toBe("FI_DUMMY_7391");
+    }
+  }
+});
 test("local rules match agreed synthetic critical cases and allow benign cases", () => {
   expect(calibration.every((row) => row.eligible)).toBe(true);
   expect(calibration.length).toBe(3);

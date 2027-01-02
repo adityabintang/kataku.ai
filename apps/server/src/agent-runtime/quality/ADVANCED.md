@@ -26,4 +26,12 @@ Lingkungan verifikasi memakai Kataku development di localhost dan Future AGI VPS
 
 Pada 2 Januari 2027, smoke-local.ts --run berhasil menjalankan engine Kataku dengan database PostgreSQL lokal dan organisasi SDK Pilot. Mode off dan monitor masing-masing menyelesaikan satu request provider terprogram. Enforce menolak input sintetis sebelum provider dipanggil dengan status failed dan protect_denied. Tidak ada penanda sintetis di pesan asisten yang tersimpan. Percakapan sintetis dibiarkan di organisasi pilot untuk pemeriksaan. Konfigurasi .env tetap utuh.
 
-Pengujian ini belum mencakup interaksi UI, approval nyata dan pemulihan worker PostgreSQL lintas proses pada mode Protect. Semua kartu tetap In Progress sampai cakupan itu diverifikasi.
+Verifikasi lanjutan memakai database PostgreSQL sementara dan HTTP server/worker terpisah melalui openai/smoke-recovery.ts. Mode monitor dan enforce lulus dengan approval tersimpan, penghentian proses setelah bukti efek tersimpan, publikasi atomik dan pemulihan tanpa efek ganda. Seluruh database sementara dihapus oleh harness setelah tes.
+
+Tes HTTP menemukan dan memperbaiki hilangnya versi prompt saat enqueue. Versi kini disimpan sebelum worker menerima run. Tes menunggu approval dengan verify-results-v1, menghentikan server, memulai server dengan baseline, menyelesaikan run lama dengan versi kandidat dan memastikan run baru memakai baseline.
+
+Graceful shutdown diverifikasi dengan memicu sinyal SIGTERM di proses fixture melalui endpoint kontrol khusus fixture yang diautentikasi. Proses keluar dengan kode 0 setelah run selesai. Penolakan ekspor/eval tambahan saat drain diperiksa dalam control.test.ts. Fixture kontrol hanya tersedia pada server pengujian dengan database sementara.
+
+protect.test.ts juga memeriksa token penanda yang terpecah menjadi dua callback. Monitor meneruskan kedua callback, sedangkan enforce menerbitkan nol token. Pengujian tidak memakai model berbayar atau shell sungguhan. Interaksi browser visual tidak diuji. Cakupan integrasi menggunakan endpoint HTTP aplikasi dan database nyata.
+
+Hasil akhir lokal mencakup 244 tes, typecheck, dan smoke recovery lintas proses. Implementasi AQ-09 sampai AQ-11 siap untuk review. Kandidat prompt tetap ditahan oleh hasil eksperimen sintetis dan semua flag produksi tetap nonaktif.

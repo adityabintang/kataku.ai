@@ -4,6 +4,14 @@ const database = new URL(process.env.DATABASE_URL ?? "");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(database.hostname));
 assert.match(database.pathname, /^\/sdk_recovery_[a-f0-9]+$/);
 assert.equal(process.env.AGENT_APPROVAL_SERVER_FIXTURE, "1");
+// This rule lives only in the isolated HTTP fixture process.
+const { rules } = await import("../quality/protect");
+rules.push({
+  id: "fixture-command",
+  boundary: "tool",
+  action: "approval",
+  check: (text) => text.includes("npm install"),
+});
 const { sql } = await import("../../db");
 const { registry } = await import("../../llm");
 const { CodingToolRuntime } = await import("../../coding/tools");
@@ -26,6 +34,8 @@ CodingToolRuntime.prototype.runApproved = async (_name, _args, ctx) => {
 };
 registry.register("custom", {
   chat: async (messages) => {
+    if (messages.some((m) => m.role === "user" && m.content === "AQ rollback new run"))
+      return { content: "Baseline after rollback.", toolCalls: [] };
     const results = messages.filter((message) => message.role === "tool");
     const call = (name: string, args: Record<string, unknown>) => ({
       id: crypto.randomUUID(),
@@ -41,5 +51,20 @@ registry.register("custom", {
 });
 const endpoint = (await import("../../index")).default;
 await import("../main");
-const server = Bun.serve({ ...endpoint, port: 0 });
+const server = Bun.serve({
+  ...endpoint,
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request, server) {
+    if (
+      new URL(request.url).pathname === "/fixture/drain" &&
+      request.method === "POST" &&
+      request.headers.get("Authorization") === "Bearer " + process.env.AGENT_APPROVAL_CONTROL_TOKEN
+    ) {
+      setTimeout(() => process.emit("SIGTERM"), 25);
+      return Response.json({ draining: true });
+    }
+    return endpoint.fetch(request, server);
+  },
+});
 process.stdout.write(`approval_server_ready:${server.port}\n`);
