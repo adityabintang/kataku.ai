@@ -76,7 +76,11 @@ try {
   };
   agentRuntimeConfig.runtime = "legacy";
   agentRuntimeConfig.pilotOrganizationIds.add(scope.organizationId);
-  assert.equal(runtimeForOrganization(randomUUID()), "legacy", "Pilot must not affect another organization");
+  assert.equal(
+    runtimeForOrganization(randomUUID()),
+    "legacy",
+    "Pilot must not affect another organization",
+  );
   const queued = await enqueuePersistentRun({
     ...scope,
     requestId: randomUUID(),
@@ -179,7 +183,10 @@ try {
   // New runs after rollback resolve legacy, while the earlier pilot run above
   // recovered and completed with its persisted SDK identity.
   const rollbackQueued = await enqueuePersistentRun({
-    ...scope, requestId: randomUUID(), content: "Rollback new run", source: "dashboard",
+    ...scope,
+    requestId: randomUUID(),
+    content: "Rollback new run",
+    source: "dashboard",
     initialState: { ...initial, runtime: "legacy" },
   });
   const rollbackRun = await claimReadyRun("rollback-worker", 60_000);
@@ -187,16 +194,30 @@ try {
   assert.equal(rollbackRun.id, rollbackQueued.runId);
   assert.equal(rollbackRun.runtime, "legacy");
   assert.equal((await loadLatestCheckpoint(rollbackRun))?.runtime, "legacy");
-  const rollbackProvider = scriptedProvider([{ content: "Legacy rollback completed.", toolCalls: [] }]);
+  const rollbackProvider = scriptedProvider([
+    { content: "Legacy rollback completed.", toolCalls: [] },
+  ]);
   const rollbackResult = await new AgentRuntimeRegistry().get(rollbackRun.runtime).run({
-    messages: initial.messages, tools: [], provider: rollbackProvider.provider,
-    apiKey: "fixture-only", model: "fixture", maxRounds: 3,
-    runTool: async () => { throw new Error("Rollback fixture must not dispatch tools"); },
+    messages: initial.messages,
+    tools: [],
+    provider: rollbackProvider.provider,
+    apiKey: "fixture-only",
+    model: "fixture",
+    maxRounds: 3,
+    runTool: async () => {
+      throw new Error("Rollback fixture must not dispatch tools");
+    },
   });
   assert.equal(rollbackResult.status, "completed");
   assert.equal(rollbackResult.content, "Legacy rollback completed.");
   assert.equal(rollbackProvider.requests.length, 1);
-  assert.ok(await finishRun({ run: rollbackRun, status: "completed", reason: "rollback new run completed" }));
+  assert.ok(
+    await finishRun({
+      run: rollbackRun,
+      status: "completed",
+      reason: "rollback new run completed",
+    }),
+  );
   const { PostgresRunDecisionStore } = await import("../postgres-decisions");
   const { canonicalArguments, operationKey } = await import("../decisions");
   const { sha256, encryptSecret } = await import("../../crypto");
@@ -299,11 +320,15 @@ try {
 
   // An older provider batch selected both a standalone project and a workspace.
   // On restart the first effect is already committed and neither tool is enabled.
-  const setupCalls = ["update_plan", "update_todos", "start_project", "workspace_create"]
-    .map((name) => ({ name, id: randomUUID(), arguments: {} }));
+  const setupCalls = ["update_plan", "update_todos", "start_project", "workspace_create"].map(
+    (name) => ({ name, id: randomUUID(), arguments: {} }),
+  );
   const setupRun = await newRun("mixed setup recovery");
   const setupStore = new PostgresRunDecisionStore(setupRun);
-  const setupDecision = await setupStore.save({ content: "", toolCalls: setupCalls }, initial.messages);
+  const setupDecision = await setupStore.save(
+    { content: "", toolCalls: setupCalls },
+    initial.messages,
+  );
   for (const [index, call] of setupCalls.slice(0, 3).entries())
     await setupStore.execute(setupDecision, index, call, async () => JSON.stringify({ ok: true }));
   assert.ok(await finishRun({ run: setupRun, status: "failed", reason: "tool lookup" }));
@@ -320,7 +345,10 @@ try {
     decisionStore: new PostgresRunDecisionStore(setupOwner!),
     tools: setupCalls.map(({ name }) => ({ ...tools[0]!, name })),
     isToolEnabled: (name) => name.startsWith("update_"),
-    runTool: async () => { extraDispatches++; return "unsafe"; },
+    runTool: async () => {
+      extraDispatches++;
+      return "unsafe";
+    },
   });
   assert.equal(setupResult.status, "completed", setupResult.content);
   assert.equal(extraDispatches, 0);
@@ -335,15 +363,23 @@ try {
   const invalidRun = await newRun("malformed patch replay");
   const invalidStore = new PostgresRunDecisionStore(invalidRun);
   const malformed = {
-    id: "bad-patch", name: "apply_patch",
-    arguments: { path: "file.txt", ops: [
-      { oldText: "a", newText: "b" }, { oldText: "c", newText: "d" },
-    ] },
+    id: "bad-patch",
+    name: "apply_patch",
+    arguments: {
+      path: "file.txt",
+      ops: [
+        { oldText: "a", newText: "b" },
+        { oldText: "c", newText: "d" },
+      ],
+    },
   };
   await invalidStore.save({ content: "", toolCalls: [malformed] }, initial.messages);
   const corrected = {
-    id: "fixed-patch", name: "apply_patch",
-    arguments: { ops: malformed.arguments.ops.map(op => ({ type: "replace", path: "file.txt", ...op })) },
+    id: "fixed-patch",
+    name: "apply_patch",
+    arguments: {
+      ops: malformed.arguments.ops.map((op) => ({ type: "replace", path: "file.txt", ...op })),
+    },
   };
   const repairProvider = scriptedProvider([
     { content: "", toolCalls: [corrected] },
@@ -357,16 +393,19 @@ try {
     messages: initial.messages,
     provider: repairProvider.provider,
     decisionStore: new PostgresRunDecisionStore(invalidRun),
-    tools: CODING_TOOLS.filter(tool => tool.name === "apply_patch"),
+    tools: CODING_TOOLS.filter((tool) => tool.name === "apply_patch"),
     approvalBridge: {
       requiresApproval: () => true,
-      prepare: async call => {
+      prepare: async (call) => {
         proposals.push(call.id);
         return JSON.stringify({ ok: false, error: { code: "not_found" } });
       },
       resolve: async () => "pending",
     },
-    runTool: async () => { mutations++; return "unsafe"; },
+    runTool: async () => {
+      mutations++;
+      return "unsafe";
+    },
   });
   assert.equal(repaired.status, "completed", repaired.content);
   const rejection = repairProvider.requests[0]!.messages.at(-1)!;
@@ -424,40 +463,69 @@ try {
 
   for (let i = 0; i < 3; i++)
     assert.equal(await resumeRun({ ...scope, runId: ambiguousRun.id }), false);
-  assert.equal((await sql`SELECT seq FROM coding_run_events
-    WHERE run_id=${ambiguousRun.id} AND kind='run.resumed'`).length, 0);
+  assert.equal(
+    (
+      await sql`SELECT seq FROM coding_run_events
+    WHERE run_id=${ambiguousRun.id} AND kind='run.resumed'`
+    ).length,
+    0,
+  );
 
   const previewRun = await newRun("long patch preview");
   const previewStore = new PostgresRunDecisionStore(previewRun);
   const previewDecision = await previewStore.save(
-    { content: "", toolCalls: [ambiguousCall] }, initial.messages,
+    { content: "", toolCalls: [ambiguousCall] },
+    initial.messages,
   );
-  await assert.rejects(previewStore.execute(previewDecision, 0, ambiguousCall, async () => {
-    // Exercise a short controlled lease across a longer preview.
-    for (let i = 0; i < 5; i++) {
-      assert.ok(await renewLease(previewRun, 1000));
-      await Bun.sleep(300);
-    }
-    assert.ok(await saveCheckpoint(previewRun, initial));
-    throw new Error("preview disconnected before proposal");
-  }, undefined, "approval-preview"), /definitive result/);
+  await assert.rejects(
+    previewStore.execute(
+      previewDecision,
+      0,
+      ambiguousCall,
+      async () => {
+        // Exercise a short controlled lease across a longer preview.
+        for (let i = 0; i < 5; i++) {
+          assert.ok(await renewLease(previewRun, 1000));
+          await Bun.sleep(300);
+        }
+        assert.ok(await saveCheckpoint(previewRun, initial));
+        throw new Error("preview disconnected before proposal");
+      },
+      undefined,
+      "approval-preview",
+    ),
+    /definitive result/,
+  );
   assert.ok(await finishRun({ run: previewRun, status: "paused", reason: "operation_uncertain" }));
   assert.ok(await resumeRun({ ...scope, runId: previewRun.id }));
   const previewOwner = await claimReadyRun("preview-replacement", 60_000);
   assert.equal(previewOwner?.id, previewRun.id);
   const resumedPreview = new PostgresRunDecisionStore(previewOwner!);
-  await assert.rejects(resumedPreview.execute(previewDecision, 0, ambiguousCall,
-    async () => assert.fail("preview must not authorize a mutation")), /reconciliation/);
+  await assert.rejects(
+    resumedPreview.execute(previewDecision, 0, ambiguousCall, async () =>
+      assert.fail("preview must not authorize a mutation"),
+    ),
+    /reconciliation/,
+  );
   const previewError = JSON.stringify({ ok: false, error: { code: "backend_error" } });
-  const prepared = await resumedPreview.execute(previewDecision, 0, ambiguousCall,
-    async () => previewError, undefined, "approval-preview");
+  const prepared = await resumedPreview.execute(
+    previewDecision,
+    0,
+    ambiguousCall,
+    async () => previewError,
+    undefined,
+    "approval-preview",
+  );
   assert.equal(prepared.output, previewError);
-  const cached = await resumedPreview.execute(previewDecision, 0, ambiguousCall,
-    async () => assert.fail("failed preview must not apply files"));
+  const cached = await resumedPreview.execute(previewDecision, 0, ambiguousCall, async () =>
+    assert.fail("failed preview must not apply files"),
+  );
   assert.equal(cached.replayed, true);
   assert.equal(cached.output, previewError);
   await resumedPreview.complete(previewDecision);
-  assert.ok(await finishRun({ run: previewOwner!, status: "completed", reason: "preview checked" }));
+  assert.ok(
+    await finishRun({ run: previewOwner!, status: "completed", reason: "preview checked" }),
+  );
 
   const lostRun = await newRun("lease lost before dispatch");
   const lostStore = new PostgresRunDecisionStore(lostRun);
@@ -1269,7 +1337,9 @@ try {
   await sql`INSERT INTO llm_credentials(organization_id,agent_id,provider,encrypted_key)
     VALUES(${scope.organizationId},${restartAgent.id},'custom',${encryptSecret("isolated-fixture-key")})`;
   const servers: { child: ChildProcess; exited: Promise<number | null> }[] = [];
+  let serverStarts = 0;
   const startServer = async () => {
+    const promptVersion = serverStarts++ === 0 ? "verify-results-v1" : "baseline";
     const child = spawn(
       process.execPath,
       [fileURLToPath(new URL("./approval-server-fixture.ts", import.meta.url))],
@@ -1281,6 +1351,9 @@ try {
         env: {
           ...process.env,
           AGENT_APPROVAL_SERVER_FIXTURE: "1",
+          KATAKU_EVAL_ENABLED: "false",
+          AGENT_APPROVAL_CONTROL_TOKEN: token,
+          KATAKU_PROMPT_VERSION: promptVersion,
           AGENT_RUNTIME: "openai-agents",
           AGENT_PERSISTENT_ENABLED: "true",
           AGENT_WORKER_POLL_MS: "50",
@@ -1327,6 +1400,22 @@ try {
       assert.ok(response.ok, `Restart fixture HTTP ${response.status}`);
       return (await response.json()) as any;
     };
+    const settingsPath = `/api/agents/${restartAgent.id}/quality`;
+    const before = await http(settingsPath);
+    assert.equal(before.settings.evaluate, false);
+    const settings = { trace: false, sampleRate: 0.35, evaluate: true, protect: "enforce", rules: ["synthetic-output"] };
+    const saveSettings = (data: object) => fetch(`http://127.0.0.1:${server.port}${settingsPath}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "X-Organization-Id": scope.organizationId,
+        "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await saveSettings({ ...settings, sampleRate: 2 })).status, 400);
+    assert.equal((await saveSettings({ ...settings, rules: [] })).status, 400);
+    assert.equal((await saveSettings({ ...settings, rules: ["unlisted"] })).status, 400);
+    assert.equal((await saveSettings(settings)).status, 200);
+    assert.deepEqual((await http(settingsPath)).settings, settings);
+    assert.equal((await http(`/api/agents/${scope.agentId}/quality`)).settings.evaluate, false);
     const started = await http("/api/chat", {
       agentId: restartAgent.id,
       mode: "agent",
@@ -1345,6 +1434,13 @@ try {
       await Bun.sleep(50);
     }
     assert.ok(waiting, "Initial worker must durably pause for approval");
+    const { decodeCheckpoint } = await import("../checkpoint");
+    const promptAt = async (id: string) => {
+      const [row] =
+        await sql`SELECT c.encrypted_state FROM agent_checkpoints c JOIN coding_runs r ON c.run_id=r.id AND c.version=r.checkpoint_version WHERE r.id=${id}`;
+      return decodeCheckpoint(row.encrypted_state).promptVersion;
+    };
+    assert.equal(await promptAt(restartRunId), "verify-results-v1");
     const proposals = await http(`/api/conversations/${restartConversation}/shell-approvals`);
     assert.equal(proposals.approvals.length, 1);
     const restartApprovalId = proposals.approvals[0].id as string;
@@ -1393,6 +1489,7 @@ try {
       await blocker.end();
     }
     server = await startServer();
+    assert.deepEqual((await http(settingsPath)).settings, settings);
     let completed = false;
     for (let i = 0; i < 200; i++) {
       const [r] = await sql`SELECT status,lease_owner FROM coding_runs WHERE id=${restartRunId}`;
@@ -1406,6 +1503,19 @@ try {
       completed,
       "Fresh server/worker must publish the saved result and continue the same run",
     );
+    assert.equal(
+      await promptAt(restartRunId),
+      "verify-results-v1",
+      "Pending run must retain candidate after rollback",
+    );
+    const newRun = await http("/api/chat", {
+      agentId: restartAgent.id,
+      mode: "plan",
+      content: "AQ rollback new run",
+      forceNew: true,
+    });
+    assert.ok(newRun.runId);
+    assert.equal(await promptAt(newRun.runId), "baseline", "New run must use rolled-back version");
     assert.equal(
       (
         await sql`SELECT conversation_id FROM fixture_http_approval_effects WHERE conversation_id=${restartConversation}`
@@ -1429,6 +1539,27 @@ try {
       restoredThread.messages.at(-1).content,
       "Recovered after a full server and worker restart.",
     );
+    for (let i = 0; i < 200; i++) {
+      const [row] = await sql`SELECT status FROM coding_runs WHERE id=${newRun.runId}`;
+      if (row.status === "completed") break;
+      await Bun.sleep(50);
+    }
+    assert.equal(
+      (await sql`SELECT status FROM coding_runs WHERE id=${newRun.runId}`)[0].status,
+      "completed",
+    );
+    let evaluationVisible=false;
+    for(let i=0;i<60;i++){
+      const report=await http("/api/agent-quality/evaluations");
+      if(report.evaluations.some((e:any)=>e.run_id===restartRunId)){
+        assert.ok(report.evaluations.every((e:any)=>e.organization_id===scope.organizationId&&e.user_id===scope.userId));
+        evaluationVisible=true;break;
+      }
+      await Bun.sleep(100);
+    }
+    assert.ok(evaluationVisible,"Authenticated HTTP endpoint should expose automatic run evaluation");
+    await http("/fixture/drain", {});
+    assert.equal(await server.exited, 0, "Graceful worker/server shutdown must exit successfully");
   } finally {
     for (const server of servers) {
       if (server.child.exitCode === null && server.child.signalCode === null)

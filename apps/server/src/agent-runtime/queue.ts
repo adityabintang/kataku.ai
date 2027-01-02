@@ -10,6 +10,7 @@ import { parseRuntimeName, type AgentRuntimeName } from "./runtime";
 import { RunRecoveryPause } from "./decisions";
 import { decodeCheckpoint, encodeCheckpoint } from "./checkpoint";
 import { managedApproval } from "../coding/approval-scope";
+import { pinnedPrompt } from "./quality/prompts";
 
 export class ActiveRunConflictError extends Error {
   constructor(readonly runId: string) {
@@ -178,7 +179,7 @@ export async function enqueuePersistentRun(input: {
           organization_id, user_id, run_id, version, encrypted_state, project_revision
         ) VALUES (
           ${input.organizationId}, ${input.userId}, ${runs[0].id}, 1,
-          ${encodeCheckpoint({ ...input.initialState, schemaVersion: 2, runtime, resumeStrategy: input.initialState.resumeStrategy ?? "history" })},
+          ${encodeCheckpoint({ ...input.initialState, promptVersion:pinnedPrompt(input.initialState.promptVersion).version, schemaVersion: 2, runtime, resumeStrategy: input.initialState.resumeStrategy ?? "history" })},
           ${input.initialState.projectRevision ?? null}
         )`;
     }

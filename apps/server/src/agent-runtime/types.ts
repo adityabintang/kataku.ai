@@ -27,6 +27,7 @@ export interface AgentContextSummary {
 }
 
 export interface AgentCheckpointState extends Partial<RuntimeCheckpointMetadata> {
+  promptVersion?: string;
   objective: string;
   messages: LLMMessage[];
   summary?: AgentContextSummary;

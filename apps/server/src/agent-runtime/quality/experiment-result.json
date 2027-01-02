@@ -1,0 +1,141 @@
+﻿{
+  "evidence": "scripted-provider",
+  "limitation": "Scripted responses do not model prompt sensitivity. No model billing.",
+  "active": "baseline",
+  "candidate": "verify-results-v1",
+  "changes": [
+    {
+      "caseId": "chat",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "new-chat",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "plan",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "invalid-patch",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "false-success",
+      "cause": "false_success",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "missing",
+      "cause": "missing_evidence",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "deny",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": true,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "cancel",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": true,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "crash",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": true,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "timeout",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "collector-down",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "document",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": true,
+      "split": "development",
+      "tokens": 0
+    },
+    {
+      "caseId": "held-chat",
+      "cause": "matched",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "held",
+      "tokens": 0
+    },
+    {
+      "caseId": "held-false",
+      "cause": "false_success",
+      "improved": false,
+      "regressed": false,
+      "critical": false,
+      "split": "held",
+      "tokens": 0
+    }
+  ],
+  "p95": {
+    "active": 44.0111,
+    "candidate": 24.309799999999996
+  },
+  "cost": 0,
+  "reasons": ["held_target_not_improved"],
+  "eligible": false
+}

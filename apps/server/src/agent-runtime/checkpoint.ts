@@ -12,6 +12,7 @@ const strings = z.array(z.string());
 // Persist data, never an agent/provider/context/connection object. Tool arguments
 // and message content remain user data; do not redact or reinterpret their keys.
 const checkpointSchema = z.object({
+  promptVersion: optionalText,
   schemaVersion: z.literal(2).optional(),
   runtime: z.enum(["legacy", "openai-agents"]).optional(),
   sdkVersion: optionalText,
@@ -121,6 +122,8 @@ export function mergeCheckpoint(
   previous: AgentCheckpointState | undefined,
   update: AgentCheckpointState,
 ): AgentCheckpointState {
+  if(previous?.promptVersion && update.promptVersion && previous.promptVersion!==update.promptVersion)
+    throw new RunRecoveryPause("operation_mismatch","A resumed run cannot change prompt version.");
   const defined = Object.fromEntries(
     Object.entries(update).filter(([, value]) => value !== undefined),
   );
