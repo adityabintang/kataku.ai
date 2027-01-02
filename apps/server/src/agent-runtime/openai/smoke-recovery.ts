@@ -1351,6 +1351,7 @@ try {
         env: {
           ...process.env,
           AGENT_APPROVAL_SERVER_FIXTURE: "1",
+          KATAKU_EVAL_ENABLED:"true",
           AGENT_APPROVAL_CONTROL_TOKEN: token,
           KATAKU_PROMPT_VERSION: promptVersion,
           AGENT_RUNTIME: "openai-agents",
@@ -1530,6 +1531,16 @@ try {
       (await sql`SELECT status FROM coding_runs WHERE id=${newRun.runId}`)[0].status,
       "completed",
     );
+    let evaluationVisible=false;
+    for(let i=0;i<60;i++){
+      const report=await http("/api/agent-quality/evaluations");
+      if(report.evaluations.some((e:any)=>e.run_id===restartRunId)){
+        assert.ok(report.evaluations.every((e:any)=>e.organization_id===scope.organizationId&&e.user_id===scope.userId));
+        evaluationVisible=true;break;
+      }
+      await Bun.sleep(100);
+    }
+    assert.ok(evaluationVisible,"Authenticated HTTP endpoint should expose automatic run evaluation");
     await http("/fixture/drain", {});
     assert.equal(await server.exited, 0, "Graceful worker/server shutdown must exit successfully");
   } finally {

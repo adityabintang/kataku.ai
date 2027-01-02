@@ -1,5 +1,9 @@
 # Pilot Agent Quality
 
+Evaluasi run dashboard tersedia otomatis dengan KATAKU_EVAL_ENABLED=true setelah migrasi 027 diterapkan. Server atau worker memeriksa run dashboard terminal dalam 24 jam terakhir setiap dua detik, menyimpan hasil PostgreSQL sekali per run, versi checkpoint dan evaluator. GET /api/agent-quality/evaluations memakai autentikasi dan organisasi aktif, mengembalikan hingga 100 hasil milik pengguna. Belum ada panel hasil evaluasi di UI. Status eksekusi, konsistensi tool dan kebenaran tugas dipisahkan. Kebenaran tugas tanpa pembanding tetap unknown. Tidak ada panggilan LLM judge.
+
+Lihat [skenario testing development lokal](./TESTING.md) untuk urutan terminal server, web, worker, simulator, collector dan hasil yang perlu diperiksa.
+
 Jalankan dari `apps/server` memakai Bun. Simulator hanya menerima kasus sintetis yang ada di katalog. Tidak ada instalasi Future AGI, migrasi PostgreSQL, pemanggilan model berbayar atau perubahan izin.
 
 ## Uji lokal
@@ -41,6 +45,6 @@ Periksa accepted, dropped, rejected dan traceId. Cari traceId di Observe. Untuk 
 
 Flag awal di .env.example menonaktifkan pilot. Untuk pengujian nonproduksi saja, set KATAKU_SYNTHETIC_ORG_ID ke ID satu organisasi uji terisolasi, KATAKU_TRACE_ENABLED=true dan KATAKU_TRACE_SAMPLE_RATE=1. Pastikan AGENT_SDK_TRACING_ENABLED=false dan KATAKU_PROTECT_MODE=off. Isi kelima variabel FI yang sama pada server dan worker. Drain lalu mulai ulang keduanya. Tanpa tenant atau konfigurasi ekspor lengkap, observer runtime tidak aktif. CLI menggunakan identitas sintetis sendiri dan perlu --collector untuk mengirim data.
 
-Sampling memakai bucket HMAC dari tenant dan run. Pertahankan key dan rate yang sama selama resume. Rotasi key mengubah ID korelasi. Nilai baseline untuk versi prompt menandai konfigurasi pilot tetap. Evaluasi berjalan atas permintaan operator di simulator. Tidak ada judge, optimasi prompt, gateway atau penegakan Protect.
+Sampling memakai bucket HMAC dari tenant dan run. Pertahankan key dan rate yang sama selama resume. Rotasi key mengubah ID korelasi. Versi prompt dipertahankan melalui checkpoint. Evaluasi simulator berjalan lewat CLI, sedangkan evaluasi dashboard berjalan otomatis saat flag Eval aktif. Tidak ada LLM judge atau optimasi prompt otomatis.
 
 Rollback dengan mengembalikan flag ke false, rate 0 dan Protect off. Drain lalu mulai ulang server dan worker, lanjutkan Plan tertunda dan periksa tidak ada ekspor baru. Runtime dan format checkpoint lama tetap berlaku. Untuk data uji gunakan retensi tujuh hari sesuai usulan pilot, verifikasi penghapusan dan isolasi dengan operator tenant terpisah sebelum memperluas akses.

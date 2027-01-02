@@ -6,6 +6,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
 import { inlineAgentWorker } from "./agent-runtime/inline";
+import { startLiveEvaluation } from "./agent-runtime/quality/live-eval";
 import { qualityControl, stopQuality } from "./agent-runtime/quality/control";
 import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
@@ -31,7 +32,7 @@ import { expireApprovalReviews } from "./coding/approval-expiry";
 import { projectRoutes } from "./coding/project-routes";
 import { config, smtpEnabled } from "./config";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "./crypto";
-import { sql } from "./db";
+import { sql, withTenant } from "./db";
 import { chatWithAgent, isRunning, mapAgent, mapMessage, stopRun } from "./engine";
 import { contextWindowFor, supportedReasoningEfforts, type ReasoningEffort } from "./llm";
 import { normalizeMarkdownAnswer } from "./markdown";
@@ -85,6 +86,12 @@ app.use(
   }),
 );
 app.get("/health", (c) => c.json({ ok: true, smtpEnabled: smtpEnabled() }));
+app.get("/api/agent-quality/evaluations",requireAuth,requireOrg,async c=>{
+ const rows=await withTenant(c.get("orgId"),c.get("user").id,db=>db`SELECT e.* FROM agent_quality_evaluations e
+ WHERE e.organization_id=${c.get("orgId")} AND e.user_id=${c.get("user").id}
+ ORDER BY e.created_at DESC LIMIT 100`);
+ return c.json({evaluations:rows});
+});
 
 const parse = (s: z.ZodType<any>, b: unknown) => {
   const r = s.safeParse(b);
@@ -1794,6 +1801,7 @@ app.post("/webhooks/github", async (c) => {
 
 startScheduler();
 if (import.meta.main) inlineAgentWorker.start();
+if (import.meta.main) startLiveEvaluation();
 if (import.meta.main) for(const signal of ["SIGTERM","SIGINT"] as const) {
   process.on(signal,async()=>{stopQuality();await inlineAgentWorker.stop();process.exit(0);});
 }
