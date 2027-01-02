@@ -31,7 +31,7 @@ const models = new Set([
   "scripted",
 ]);
 const config = qualityConfig(process.env);
-const send = config.tenant && collector(process.env);
+const send = config.traceAllowed && collector(process.env);
 export const runtimeQueue = send ? new BatchQueue(send) : undefined;
 
 export function identity(tenant: string, run: string, key: string) {
@@ -50,7 +50,7 @@ export function observe(
   runtime: AgentRuntime,
   input: AgentRuntimeInput,
   pilot: Pilot = {
-    tenant: config.tenant,
+    tenant: currentQuality.getStore()?.organizationId ?? config.tenant,
     rate: currentQuality.getStore()?.trace === false ? 0 : currentQuality.getStore()?.sampleRate ?? config.rate,
     key: process.env.FI_SECRET_KEY,
     sink: runtimeQueue?.push,

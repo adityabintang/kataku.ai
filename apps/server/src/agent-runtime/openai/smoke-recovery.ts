@@ -1403,7 +1403,7 @@ try {
     const settingsPath = `/api/agents/${restartAgent.id}/quality`;
     const before = await http(settingsPath);
     assert.equal(before.settings.evaluate, false);
-    const settings = { trace: false, sampleRate: 0.35, evaluate: true, protect: "monitor" };
+    const settings = { trace: false, sampleRate: 0.35, evaluate: true, protect: "enforce", rules: ["synthetic-output"] };
     const saveSettings = (data: object) => fetch(`http://127.0.0.1:${server.port}${settingsPath}`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${token}`, "X-Organization-Id": scope.organizationId,
@@ -1411,6 +1411,8 @@ try {
       body: JSON.stringify(data),
     });
     assert.equal((await saveSettings({ ...settings, sampleRate: 2 })).status, 400);
+    assert.equal((await saveSettings({ ...settings, rules: [] })).status, 400);
+    assert.equal((await saveSettings({ ...settings, rules: ["unlisted"] })).status, 400);
     assert.equal((await saveSettings(settings)).status, 200);
     assert.deepEqual((await http(settingsPath)).settings, settings);
     assert.equal((await http(`/api/agents/${scope.agentId}/quality`)).settings.evaluate, false);

@@ -10,7 +10,7 @@ bun src/agent-runtime/quality/compare.ts active.json candidate.json 1
 
 Setiap berkas berisi array Measurement sesuai improve.ts. Model, fixture dan anggaran tiap kasus harus sama. Hasil meliputi perubahan kasus, token, p95 dan biaya. Data biaya yang tidak tersedia menahan kandidat. Laporan ini memerlukan bukti hasil eksekusi terpisah, bukan label yang dibuat oleh pembanding.
 
-KATAKU_PROTECT_MODE menerima off, monitor dan enforce. Produksi selalu off. KATAKU_PROTECT_RULES berisi daftar ID aturan aktif dipisahkan koma. Aturan bawaan synthetic-secret dan synthetic-output hanya mendeteksi penanda sintetis. destructive-shell merupakan aturan awal untuk pengujian. Aturan ini belum disetujui untuk produksi.
+Pilih mode Protect di dashboard. Dalam mode Terapkan aturan, centang minimal satu aturan. KATAKU_PROTECT_MODE dan KATAKU_PROTECT_RULES menyediakan nilai awal sebelum pilihan agent disimpan. Produksi selalu off. Aturan synthetic-secret dan synthetic-output hanya mendeteksi penanda sintetis. destructive-shell merupakan aturan awal untuk pengujian.
 
 Monitor mencatat hitungan dan durasi tanpa isi teks melalui decisions di protect.ts. Enforce menahan output dalam batas 64 KiB dan memeriksa hasil provider sebelum checkpoint. Kegagalan pemeriksa wajib menahan eksekusi melalui RunRecoveryPause.
 

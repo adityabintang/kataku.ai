@@ -531,7 +531,9 @@ export async function handleSlashCommand(input: {
 }
 
 export async function chatWithAgent(opts: Parameters<typeof executeChat>[0]) {
-  return currentQuality.run(agentQuality(opts.agent.quality_settings), () => executeChat(opts));
+  return currentQuality.run({
+    ...agentQuality(opts.agent.quality_settings, opts.orgId), organizationId: opts.orgId,
+  }, () => executeChat(opts));
 }
 
 async function executeChat(opts: {

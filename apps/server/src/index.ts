@@ -9,7 +9,6 @@ import { inlineAgentWorker } from "./agent-runtime/inline";
 import { startLiveEvaluation } from "./agent-runtime/quality/live-eval";
 import { agentQuality, settingsSchema } from "./agent-runtime/quality/settings";
 import { runtimeQueue } from "./agent-runtime/quality/observe";
-import { qualityConfig } from "./agent-runtime/quality/export";
 import { qualityControl, stopQuality } from "./agent-runtime/quality/control";
 import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
@@ -460,10 +459,9 @@ app.post("/api/agents", requireAuth, requireOrg, async (c) => {
 app.get("/api/agents/:id/quality", requireAuth, requireOrg, async (c) => {
   const agent = await getOwnedAgent(c.get("user").id, c.get("orgId"), c.req.param("id")!);
   if (!agent) return c.json({ error: "Agent tidak ditemukan" }, 404);
-  const traceAvailable = !!runtimeQueue && qualityConfig(process.env).tenant === agent.organization_id;
+  const traceAvailable = !!runtimeQueue;
   const protectAvailable = process.env.NODE_ENV !== "production";
-  const enforceAvailable = protectAvailable && !!process.env.KATAKU_PROTECT_RULES?.trim();
-  return c.json({ settings: agentQuality(agent.quality_settings), traceAvailable, protectAvailable, enforceAvailable });
+  return c.json({ settings: agentQuality(agent.quality_settings, agent.organization_id), traceAvailable, protectAvailable });
 });
 app.put("/api/agents/:id/quality", requireAuth, requireOrg, async (c) => {
   const settings = settingsSchema.safeParse(await c.req.json().catch(() => null));

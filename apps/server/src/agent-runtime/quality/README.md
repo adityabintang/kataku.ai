@@ -1,6 +1,6 @@
 # Pilot Agent Quality
 
-Setelah migrasi 028, gunakan **Pengaturan → Kualitas agent** di dashboard. Trace, persentase sampling, evaluasi otomatis dan mode Protect disimpan per agent. Nilai server untuk empat opsi ini hanya menjadi default sebelum penyimpanan pertama. Perubahan dari dashboard berlaku mulai eksekusi berikutnya tanpa restart. Kredensial, batas organisasi sintetis dan daftar aturan Protect tetap dikelola server. CLI simulator memakai opsi CLI dan konfigurasi proses sendiri.
+Setelah migrasi 028, gunakan **Pengaturan → Kualitas agent** di dashboard. Trace, persentase sampling, evaluasi otomatis, mode Protect dan pilihan aturan disimpan per agent. Perubahan berlaku mulai eksekusi berikutnya tanpa restart. Kredensial tetap di server dan worker. Simulator memakai opsi CLI dan konfigurasi proses sendiri.
 
 Evaluasi run dashboard tersedia otomatis melalui panel Kualitas agent setelah migrasi 027 dan 028 diterapkan. Server atau worker memeriksa run dashboard terminal dalam 24 jam terakhir setiap dua detik, menyimpan hasil PostgreSQL sekali per run, versi checkpoint dan evaluator. GET /api/agent-quality/evaluations memakai autentikasi dan organisasi aktif, mengembalikan hingga 100 hasil milik pengguna. Belum ada panel hasil evaluasi di UI. Status eksekusi, konsistensi tool dan kebenaran tugas dipisahkan. Kebenaran tugas tanpa pembanding tetap unknown. Tidak ada panggilan LLM judge.
 
@@ -45,7 +45,7 @@ Periksa accepted, dropped, rejected dan traceId. Cari traceId di Observe. Untuk 
 
 ## Runtime server dan worker
 
-Flag awal di .env.example menonaktifkan pilot. Untuk pengujian nonproduksi saja, set KATAKU_SYNTHETIC_ORG_ID ke ID satu organisasi uji terisolasi, KATAKU_TRACE_ENABLED=true dan KATAKU_TRACE_SAMPLE_RATE=1. Pastikan AGENT_SDK_TRACING_ENABLED=false dan KATAKU_PROTECT_MODE=off. Isi kelima variabel FI yang sama pada server dan worker. Drain lalu mulai ulang keduanya. Tanpa tenant atau konfigurasi ekspor lengkap, observer runtime tidak aktif. CLI menggunakan identitas sintetis sendiri dan perlu --collector untuk mengirim data.
+Untuk Trace di development, pastikan AGENT_SDK_TRACING_ENABLED=false dan isi kelima variabel FI yang sama pada server dan worker. Setelah mengubah konfigurasi proses, tunggu run aktif selesai lalu mulai ulang keduanya. KATAKU_SYNTHETIC_ORG_ID membatasi aktivasi Trace dari nilai bawaan server dan pengaturan lama. Di luar organisasi tersebut, centang Trace secara eksplisit di dashboard, pilih persentase di atas nol lalu simpan. CLI menggunakan identitas sintetis sendiri dan perlu --collector untuk mengirim data.
 
 Sampling memakai bucket HMAC dari tenant dan run. Pertahankan key dan rate yang sama selama resume. Rotasi key mengubah ID korelasi. Versi prompt dipertahankan melalui checkpoint. Evaluasi simulator berjalan lewat CLI, sedangkan evaluasi dashboard berjalan otomatis saat flag Eval aktif. Tidak ada LLM judge atau optimasi prompt otomatis.
 

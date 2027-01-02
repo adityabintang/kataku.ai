@@ -6,13 +6,18 @@ type Settings = {
   sampleRate: number;
   evaluate: boolean;
   protect: "off" | "monitor" | "enforce";
+  rules: string[];
 };
 type Response = {
   settings: Settings;
   traceAvailable: boolean;
   protectAvailable: boolean;
-  enforceAvailable: boolean;
 };
+const rules = [
+  ["synthetic-secret", "Blokir input uji", "Tolak pesan berisi FI_DUMMY_ diikuti angka sebelum dikirim ke model."],
+  ["synthetic-output", "Blokir output uji", "Tahan jawaban sampai diperiksa. Tolak jika berisi FI_DUMMY_ diikuti angka."],
+  ["destructive-shell", "Minta persetujuan perintah berisiko", "Tinjau perintah seperti rm -rf dan DROP DATABASE sebelum dijalankan."],
+] as const;
 
 export default function AgentQualitySettings({ agentId }: { agentId: string }) {
   const path = `/api/agents/${agentId}/quality`;
@@ -33,7 +38,9 @@ export default function AgentQualitySettings({ agentId }: { agentId: string }) {
     return () => controller.abort();
   }, [path]);
   if (!data) return error ? <p role="alert" className="error">{error}</p> : <p role="status">Memuat pengaturan…</p>;
-  const { settings, traceAvailable, protectAvailable, enforceAvailable } = data;
+  const { settings, traceAvailable, protectAvailable } = data;
+  const enforce = protectAvailable && settings.protect === "enforce";
+  const needsRule = enforce && !settings.rules.length;
   function change(patch: Partial<Settings>) {
     setSaved(false);
     setError("");
@@ -45,7 +52,10 @@ export default function AgentQualitySettings({ agentId }: { agentId: string }) {
       setSaving(true);
       setError("");
       try {
-        await api(path, { method: "PUT", body: JSON.stringify(settings) });
+        await api(path, { method: "PUT", body: JSON.stringify({
+          ...settings, trace: traceAvailable && settings.trace,
+          protect: protectAvailable ? settings.protect : "off",
+        }) });
         setSaved(true);
       } catch {
         setError("Pengaturan belum tersimpan. Coba lagi.");
@@ -59,7 +69,7 @@ export default function AgentQualitySettings({ agentId }: { agentId: string }) {
         <span><strong>Trace Future AGI</strong>
           <small className="muted">{traceAvailable
             ? "Kirim metadata model dan tool tanpa isi pesan."
-            : "Ekspor belum tersedia. Periksa organisasi uji dan konfigurasi collector di server."}</small>
+            : "Trace memerlukan server nonproduksi, konfigurasi Future AGI lengkap dan tracing SDK nonaktif."}</small>
         </span>
       </label>
       <label>Persentase run yang direkam (%)
@@ -67,6 +77,8 @@ export default function AgentQualitySettings({ agentId }: { agentId: string }) {
           disabled={saving || !settings.trace || !traceAvailable}
           onChange={e => { setPercent(e.target.value); change({ sampleRate: Number(e.target.value) / 100 }); }} />
       </label>
+      {traceAvailable && settings.trace && settings.sampleRate === 0 &&
+        <small role="status">Isi persentase di atas 0 agar run direkam.</small>}
       <label className="check-row">
         <input type="checkbox" checked={settings.evaluate} disabled={saving}
           onChange={e => change({ evaluate: e.target.checked })} />
@@ -79,15 +91,26 @@ export default function AgentQualitySettings({ agentId }: { agentId: string }) {
           onChange={e => change({ protect: e.target.value as Settings["protect"] })}>
           <option value="off">Nonaktif</option>
           <option value="monitor">Pantau</option>
-          <option value="enforce" disabled={!enforceAvailable}>Terapkan aturan</option>
+          <option value="enforce">Terapkan aturan</option>
         </select>
       </label>
       <small className="muted">{!protectAvailable ? "Protect dinonaktifkan di produksi." :
         settings.protect === "monitor" ? "Catat kecocokan aturan tanpa memblokir tindakan." :
-        !enforceAvailable ? "Pilih aturan di server untuk mengaktifkan penegakan." :
-        settings.protect === "enforce" ? "Aturan server dapat menahan atau menolak tindakan." : "Pemeriksaan tambahan nonaktif."}</small>
+        enforce ? "Hanya aturan yang dicentang akan diterapkan pada agent ini." : "Pemeriksaan tambahan nonaktif."}</small>
+      {enforce && <fieldset className="scope-fieldset" disabled={saving}>
+        <legend>Aturan Protect</legend>
+        {rules.map(([id, title, detail]) => (
+          <label className="check-row" key={id}>
+            <input type="checkbox" checked={settings.rules.includes(id)}
+              onChange={e => change({ rules: e.target.checked
+                ? [...settings.rules, id] : settings.rules.filter(rule => rule !== id) })} />
+            <span><strong>{title}</strong><small className="muted">{detail}</small></span>
+          </label>
+        ))}
+        {needsRule && <small role="status">Pilih minimal satu aturan untuk menyimpan.</small>}
+      </fieldset>}
       <div className="row">
-        <button type="submit" disabled={saving}>{saving ? "Menyimpan…" : "Simpan kualitas"}</button>
+        <button type="submit" disabled={saving || needsRule}>{saving ? "Menyimpan…" : "Simpan kualitas"}</button>
         {saved && <span role="status">Tersimpan</span>}
       </div>
       {error && <span role="alert" className="error">{error}</span>}

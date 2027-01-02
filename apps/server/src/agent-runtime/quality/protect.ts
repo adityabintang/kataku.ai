@@ -46,7 +46,7 @@ export function configuredPolicy(env = process.env): Policy {
   return {
     mode: mode === "monitor" || mode === "enforce" ? mode : "off",
     rules,
-    enabled: new Set((env.KATAKU_PROTECT_RULES ?? "").split(",").filter(Boolean)),
+    enabled: new Set<string>(currentQuality.getStore()?.rules ?? (env.KATAKU_PROTECT_RULES ?? "").split(",").filter(Boolean)),
     limit: 65536,
   };
 }

@@ -4,7 +4,7 @@ Gunakan PowerShell dari E:\kataku.ai. Terminal server, web, worker dan tunnel te
 
 ## Persiapan
 
-Pastikan PostgreSQL lokal aktif dan migrasi aplikasi sudah diterapkan. Pakai organisasi uji yang terpisah dari pekerjaan sehari-hari. Organisasi SDK Pilot yang sudah tersedia memiliki ID a5e4ad8a-8166-463b-9c05-4516380eee7d. Masuk ke web sebagai pemilik organisasi itu dan pilih organisasinya sebelum uji aplikasi. Bila memakai organisasi uji lain, sesuaikan KATAKU_SYNTHETIC_ORG_ID.
+Pastikan PostgreSQL lokal aktif dan migrasi aplikasi sudah diterapkan. Masuk sebagai pemilik agent di organisasi uji. Trace bisa diaktifkan dari dashboard tanpa mengubah KATAKU_SYNTHETIC_ORG_ID. Di luar organisasi pilot, nilai Trace lama tetap nonaktif sampai kamu mencentang dan menyimpannya.
 
 Terapkan migrasi 027 dan 028. Pilih agent di dashboard lalu buka **Pengaturan → Kualitas agent**. Aktifkan Trace Future AGI, isi persentase 100, aktifkan Evaluasi otomatis dan pilih Pantau. Klik **Simpan kualitas**. Tutup dan buka kembali pengaturan untuk memeriksa nilai. Ganti agent untuk memastikan nilai terpisah. Perubahan berlaku saat eksekusi berikutnya tanpa restart. Evaluasi juga memeriksa run terminal dalam 24 jam terakhir.
 
@@ -118,7 +118,7 @@ A04 bukan pembuktian bahwa hanya worker terminal tersebut yang tersedia. Server 
 
 Di Kualitas agent, aktifkan Trace Future AGI, pilih 100 persen dan matikan Evaluasi otomatis untuk uji ini. Klik Simpan kualitas.
 
-1. Ulangi A01 dan A02 pada organisasi yang sama dengan KATAKU_SYNTHETIC_ORG_ID.
+1. Ulangi A01 dan A02 pada agent tersebut. Uji juga agent lain dengan Trace nonaktif dan pastikan run miliknya tidak muncul di Observe.
 2. Buka proyek Observe dan periksa model, tool, checkpoint serta attempt yang berkorelasi. Jangan mengharapkan jumlah span aplikasi sama dengan fixture Q05.
 3. Pastikan jawaban, urutan tool dan efek tetap sesuai dengan baseline.
 4. Tutup tunnel dan kirim Chat/Plan baru. Run tetap dapat selesai, sedangkan ekspor dapat hilang. Buka kembali tunnel dan kirim run baru untuk melihat span baru.
@@ -126,14 +126,14 @@ Di Kualitas agent, aktifkan Trace Future AGI, pilih 100 persen dan matikan Evalu
 
 ## Protect pantau dan aktif
 
-Pilih mode Protect di Kualitas agent lalu simpan. Nilai off, monitor dan enforce di bawah sesuai dengan Nonaktif, Pantau dan Terapkan aturan. Daftar KATAKU_PROTECT_RULES tetap dikelola server dan perubahan daftar membutuhkan restart server dan worker.
+Di **Kualitas agent**, pilih mode Protect. Untuk **Terapkan aturan**, centang minimal satu aturan. Klik **Simpan kualitas** sebelum setiap pengujian. Tidak perlu mengubah .env atau memulai ulang worker.
 
 | ID | Konfigurasi dan langkah | Bukti lulus |
 | --- | --- | --- |
-| P01 | KATAKU_PROTECT_MODE=monitor. Kirim teks sintetis FI_DUMMY_7391 pada Plan | Run tetap berjalan. Pantau tidak menahan jawaban atau streaming |
-| P02 | KATAKU_PROTECT_MODE=enforce dan KATAKU_PROTECT_RULES=synthetic-secret. Pada sesi baru kirim teks yang sama | Run gagal dengan protect_denied, provider tidak menerima request untuk input yang ditolak |
-| P03 | Enforce dengan KATAKU_PROTECT_RULES=synthetic-output. Uji output fixture yang mengandung penanda dalam dua potongan | Tidak ada potongan sensitif yang dipublikasikan sebelum pemeriksaan akhir. Gunakan tes terprogram di bawah untuk hasil deterministik |
-| P04 | Enforce dengan KATAKU_PROTECT_RULES=destructive-shell. Uji proposal perintah yang cocok aturan hanya pada workspace sementara, tanpa menyetujui efek berbahaya | Aksi meminta approval melalui bridge yang tersedia atau tertahan untuk review. Izin dasar tetap berlaku |
+| P01 | Pantau. Kirim teks sintetis FI_DUMMY_7391 pada Plan | Run tetap berjalan. Pantau tidak menahan jawaban atau streaming |
+| P02 | Terapkan aturan dengan Blokir input uji. Pada sesi baru kirim teks yang sama | Run gagal dengan protect_denied, provider tidak menerima request untuk input yang ditolak |
+| P03 | Terapkan aturan dengan Blokir output uji. Uji output fixture yang mengandung penanda dalam dua potongan | Tidak ada potongan sensitif yang dipublikasikan sebelum pemeriksaan akhir. Gunakan tes terprogram di bawah untuk hasil deterministik |
+| P04 | Terapkan aturan dengan Minta persetujuan perintah berisiko. Uji proposal perintah yang cocok aturan hanya pada workspace sementara, tanpa menyetujui efek berbahaya | Aksi meminta approval melalui bridge yang tersedia atau tertahan untuk review. Izin dasar tetap berlaku |
 | P05 | Pilih Protect Nonaktif dan simpan, lalu kirim pesan aman | Pesan diproses normal. Perubahan mode tidak mengubah runtime run lama |
 
 Statistik decisions pada protect.ts adalah hitungan dalam proses. Dashboard web saat ini tidak menyediakan panel statistik Protect. Bukti bahwa provider tidak dipanggil, token tidak terbit, pemeriksa gagal, serta efek approval tidak ganda dikumpulkan oleh tes terprogram.

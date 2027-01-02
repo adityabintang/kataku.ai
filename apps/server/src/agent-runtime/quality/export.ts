@@ -24,6 +24,7 @@ export function qualityConfig(env: Env) {
     env.NODE_ENV !== "production" &&
     /^(false|off|0|no|)$/i.test(env.AGENT_SDK_TRACING_ENABLED?.trim() ?? "");
   return {
+    traceAllowed: pilot,
     tenant: pilot ? env.KATAKU_SYNTHETIC_ORG_ID?.trim() : undefined,
     rate: pilot && env.KATAKU_TRACE_ENABLED === "true" && rate > 0 && rate <= 1 ? rate : 0,
     evaluate: qualityControl.evaluating && pilot && env.KATAKU_EVAL_ENABLED === "true",

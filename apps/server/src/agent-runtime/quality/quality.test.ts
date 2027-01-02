@@ -13,6 +13,7 @@ import { simulate } from "./simulate";
 
 test("pilot defaults and separate endpoints", () => {
   expect(qualityConfig({})).toEqual({
+    traceAllowed: true,
     tenant: undefined,
     rate: 0,
     evaluate: false,
