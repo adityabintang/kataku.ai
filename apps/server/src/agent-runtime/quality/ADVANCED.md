@@ -22,4 +22,8 @@ Deny menghasilkan status failed dan kode protect_denied. Hold mempertahankan pau
 
 Jalankan bun src/agent-runtime/quality/calibration.ts untuk melihat false positive dan missed per aturan pada set sintetis yang tersedia. Ini bukan pengujian menyeluruh terhadap semua bentuk shell berbahaya. Penegakan produksi tetap nonaktif.
 
-Verifikasi staging dan PR masih perlu dilakukan. Seluruh kartu tetap In Progress sampai bukti tersebut tersedia.
+Lingkungan verifikasi memakai Kataku development di localhost dan Future AGI VPS lewat tunnel. Draft PR tersedia di https://github.com/adityabintang/kataku.ai/pull/2.
+
+Pada 2 Januari 2027, smoke-local.ts --run berhasil menjalankan engine Kataku dengan database PostgreSQL lokal dan organisasi SDK Pilot. Mode off dan monitor masing-masing menyelesaikan satu request provider terprogram. Enforce menolak input sintetis sebelum provider dipanggil dengan status failed dan protect_denied. Tidak ada penanda sintetis di pesan asisten yang tersimpan. Percakapan sintetis dibiarkan di organisasi pilot untuk pemeriksaan. Konfigurasi .env tetap utuh.
+
+Pengujian ini belum mencakup interaksi UI, approval nyata dan pemulihan worker PostgreSQL lintas proses pada mode Protect. Semua kartu tetap In Progress sampai cakupan itu diverifikasi.
