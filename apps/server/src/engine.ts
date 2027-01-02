@@ -15,6 +15,9 @@ import { decodeCheckpoint, encodeCheckpoint, mergeCheckpoint } from "./agent-run
 import { randomUUID } from "node:crypto";
 import { agentRuntimeConfig, runtimeForOrganization } from "./agent-runtime/config";
 import { AgentRuntimeRegistry } from "./agent-runtime/registry";
+import { pinnedPrompt } from "./agent-runtime/quality/prompts";
+import { protectedCall, protectedProvider } from "./agent-runtime/quality/protect";
+import { observe } from "./agent-runtime/quality/observe";
 import {
   parseRuntimeName,
   type AgentRuntimeName,
@@ -712,7 +715,7 @@ export async function chatWithAgent(opts: {
     };
   }
 
-  const provider = registry.get(model.provider);
+  const provider = protectedProvider(registry.get(model.provider));
   const { baseUrl } = model;
   let migration: ProjectMigration | undefined = savedMigration?.state.proposal;
   if (project && migrationCommand && !savedMigration) {
@@ -832,7 +835,9 @@ export async function chatWithAgent(opts: {
   if (matchedSkills.length > 0) {
     await recordSkillUse(matchedSkills.map((s) => s.id));
   }
+  const promptRelease = pinnedPrompt(opts.checkpoint?.promptVersion, Boolean(opts.resume || opts.existingRunId));
   const system = [
+    promptRelease.text,
     agent.system_prompt,
     mode === "plan"
       ? "Plan mode: answer questions and help define requirements. Use ask_clarification when a decision is needed from the user. Use save_document for Markdown briefs and PRDs when requested. Workspace changes and execution require Agent mode."
@@ -1166,7 +1171,7 @@ export async function chatWithAgent(opts: {
         ? reasoningEffort
         : undefined;
     const childOptions = { reasoningEffort: childEffort, signal: controller.signal };
-    const childProvider = registry.get(childProviderId);
+    const childProvider = protectedProvider(registry.get(childProviderId));
     const childApiKey = await getApiKey(orgId, child.id, childProviderId);
     if (!childApiKey) return `Kunci API untuk agent "${child.name}" belum dipasang.`;
     const childMessages: LLMMessage[] = [
@@ -1197,6 +1202,7 @@ export async function chatWithAgent(opts: {
     report();
     const childTools = builtinTools.filter((tool) => tool.name !== "delegate_to_agent");
     const runChildTool = async (call: import("./llm").ToolCall) => {
+      await protectedCall("tool",JSON.stringify(call),async()=>{});
       await assertRunLease();
       const step: Subagent["steps"][number] = {
         toolCallId: call.id,
@@ -1313,6 +1319,7 @@ export async function chatWithAgent(opts: {
           VALUES(${orgId},${userId},${rows[0].id},1,${encodeCheckpoint({
             ...sdkCheckpointMetadata(),
             objective: opts.content,
+            promptVersion: promptRelease.version,
             messages,
             mode,
             model,
@@ -1527,7 +1534,7 @@ export async function chatWithAgent(opts: {
       }
       const loop =
         preparedMigration ??
-        (await new AgentRuntimeRegistry().get(selectedRuntime).run({
+        (await observe(new AgentRuntimeRegistry().get(selectedRuntime), {
           decisionStore: decisions,
           initialToolState: opts.resume
             ? {
@@ -1701,6 +1708,7 @@ export async function chatWithAgent(opts: {
           onRoundComplete: codingRunId
             ? async (checkpointMessages, round, runtimeMetadata) => {
                 const update: AgentCheckpointState = {
+                  promptVersion: promptRelease.version,
                   schemaVersion: 2,
                   runtime: selectedRuntime,
                   resumeStrategy: "history",
@@ -2134,6 +2142,7 @@ export async function chatWithAgent(opts: {
         toolCalls: result.toolCalls,
       });
       for (const tc of result.toolCalls) {
+        await protectedCall("tool",JSON.stringify(tc),async()=>{});
         toolEvents.push({ name: tc.name, status: "running" });
         let out: string = legacyCoding?.isCodingTool(tc.name)
           ? await legacyCoding.run(tc.name, tc.arguments, toolCtx, controller.signal)
@@ -2297,6 +2306,7 @@ async function insertMessage(
   transaction?: typeof sql,
 ) {
   const storedContent = role === "assistant" ? normalizeMarkdownAnswer(content) : content;
+  if(role==="assistant")await protectedCall("output",storedContent,async()=>{});
   const insert = async (db: typeof sql) => {
     const [message] = await db<any[]>`
       INSERT INTO messages (conversation_id, role, content, source, chat_mode, reasoning_effort, tool_events)

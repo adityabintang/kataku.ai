@@ -1,4 +1,5 @@
 import { LegacyAgentRuntime } from "./legacy";
+import { protect } from "./quality/protect";
 import { OpenAIAgentRuntime } from "./openai/runtime";
 import { configuredRuntimeName, type AgentRuntime, type AgentRuntimeName } from "./runtime";
 
@@ -18,6 +19,6 @@ export class AgentRuntimeRegistry {
     const selected = configuredRuntimeName(name);
     const runtime = this.runtimes.get(selected);
     if (!runtime) throw new Error(`Agent runtime is not registered: ${selected}`);
-    return runtime;
+    return protect(runtime);
   }
 }

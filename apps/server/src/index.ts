@@ -6,6 +6,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
 import { inlineAgentWorker } from "./agent-runtime/inline";
+import { qualityControl, stopQuality } from "./agent-runtime/quality/control";
 import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
 import { artifactRoutes } from "./artifact-routes";
@@ -1793,9 +1794,13 @@ app.post("/webhooks/github", async (c) => {
 
 startScheduler();
 if (import.meta.main) inlineAgentWorker.start();
+if (import.meta.main) for(const signal of ["SIGTERM","SIGINT"] as const) {
+  process.on(signal,async()=>{stopQuality();await inlineAgentWorker.stop();process.exit(0);});
+}
 export default {
   port: config.port,
   fetch(request: Request, server?: Bun.Server<undefined>) {
+    if(qualityControl.draining)return new Response("Server draining",{status:503});
     if (request.method === "POST" && /^\/api\/(?:chat|agents\/[^/]+\/projects|shell-approvals\/[^/]+\/decide|conversations\/[^/]+\/(?:preview|branch|restore))$/.test(new URL(request.url).pathname)) {
       server?.timeout(request, 255);
     }
