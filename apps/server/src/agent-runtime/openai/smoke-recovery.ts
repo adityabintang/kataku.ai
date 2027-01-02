@@ -1351,7 +1351,7 @@ try {
         env: {
           ...process.env,
           AGENT_APPROVAL_SERVER_FIXTURE: "1",
-          KATAKU_EVAL_ENABLED:"true",
+          KATAKU_EVAL_ENABLED: "false",
           AGENT_APPROVAL_CONTROL_TOKEN: token,
           KATAKU_PROMPT_VERSION: promptVersion,
           AGENT_RUNTIME: "openai-agents",
@@ -1400,6 +1400,20 @@ try {
       assert.ok(response.ok, `Restart fixture HTTP ${response.status}`);
       return (await response.json()) as any;
     };
+    const settingsPath = `/api/agents/${restartAgent.id}/quality`;
+    const before = await http(settingsPath);
+    assert.equal(before.settings.evaluate, false);
+    const settings = { trace: false, sampleRate: 0.35, evaluate: true, protect: "monitor" };
+    const saveSettings = (data: object) => fetch(`http://127.0.0.1:${server.port}${settingsPath}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "X-Organization-Id": scope.organizationId,
+        "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await saveSettings({ ...settings, sampleRate: 2 })).status, 400);
+    assert.equal((await saveSettings(settings)).status, 200);
+    assert.deepEqual((await http(settingsPath)).settings, settings);
+    assert.equal((await http(`/api/agents/${scope.agentId}/quality`)).settings.evaluate, false);
     const started = await http("/api/chat", {
       agentId: restartAgent.id,
       mode: "agent",
@@ -1473,6 +1487,7 @@ try {
       await blocker.end();
     }
     server = await startServer();
+    assert.deepEqual((await http(settingsPath)).settings, settings);
     let completed = false;
     for (let i = 0; i < 200; i++) {
       const [r] = await sql`SELECT status,lease_owner FROM coding_runs WHERE id=${restartRunId}`;

@@ -1,5 +1,6 @@
 import type { AgentRuntime, AgentRuntimeInput } from "../runtime";
 import { RunRecoveryPause } from "../decisions";
+import { currentQuality } from "./settings";
 import type { LLMProvider } from "../../llm";
 
 export type Boundary = "model" | "tool" | "approval" | "output";
@@ -41,7 +42,7 @@ export const rules: Rule[] = [
   },
 ];
 export function configuredPolicy(env = process.env): Policy {
-  const mode = env.NODE_ENV === "production" ? "off" : env.KATAKU_PROTECT_MODE;
+  const mode = env.NODE_ENV === "production" ? "off" : currentQuality.getStore()?.protect ?? env.KATAKU_PROTECT_MODE;
   return {
     mode: mode === "monitor" || mode === "enforce" ? mode : "off",
     rules,

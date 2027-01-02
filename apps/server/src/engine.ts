@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { agentRuntimeConfig, runtimeForOrganization } from "./agent-runtime/config";
 import { AgentRuntimeRegistry } from "./agent-runtime/registry";
 import { pinnedPrompt } from "./agent-runtime/quality/prompts";
+import { agentQuality, currentQuality } from "./agent-runtime/quality/settings";
 import { protectedCall, protectedProvider } from "./agent-runtime/quality/protect";
 import { observe } from "./agent-runtime/quality/observe";
 import {
@@ -529,7 +530,11 @@ export async function handleSlashCommand(input: {
   return { handled: false };
 }
 
-export async function chatWithAgent(opts: {
+export async function chatWithAgent(opts: Parameters<typeof executeChat>[0]) {
+  return currentQuality.run(agentQuality(opts.agent.quality_settings), () => executeChat(opts));
+}
+
+async function executeChat(opts: {
   orgId: string;
   userId: string;
   agent: any;

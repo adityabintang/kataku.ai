@@ -6,7 +6,9 @@ Gunakan PowerShell dari E:\kataku.ai. Terminal server, web, worker dan tunnel te
 
 Pastikan PostgreSQL lokal aktif dan migrasi aplikasi sudah diterapkan. Pakai organisasi uji yang terpisah dari pekerjaan sehari-hari. Organisasi SDK Pilot yang sudah tersedia memiliki ID a5e4ad8a-8166-463b-9c05-4516380eee7d. Masuk ke web sebagai pemilik organisasi itu dan pilih organisasinya sebelum uji aplikasi. Bila memakai organisasi uji lain, sesuaikan KATAKU_SYNTHETIC_ORG_ID.
 
-Untuk baseline, periksa nilai berikut di apps/server/.env. Pertahankan nilai FI dan kredensial yang sudah tersedia.
+Terapkan migrasi 027 dan 028. Pilih agent di dashboard lalu buka **Pengaturan → Kualitas agent**. Aktifkan Trace Future AGI, isi persentase 100, aktifkan Evaluasi otomatis dan pilih Pantau. Klik **Simpan kualitas**. Tutup dan buka kembali pengaturan untuk memeriksa nilai. Ganti agent untuk memastikan nilai terpisah. Perubahan berlaku saat eksekusi berikutnya tanpa restart. Evaluasi juga memeriksa run terminal dalam 24 jam terakhir.
+
+Untuk baseline, matikan Trace dan Evaluasi otomatis serta pilih Protect Nonaktif di panel itu. Nilai berikut di apps/server/.env menjadi nilai awal sampai pengaturan pertama disimpan. Pertahankan nilai FI dan kredensial yang sudah tersedia.
 
 ```dotenv
 AGENT_RUNTIME=openai-agents
@@ -74,7 +76,7 @@ $LASTEXITCODE
 
 Kedua perintah quality harus dijalankan dari apps/server karena script quality ada pada package server. Dari root, bentuk ekuivalennya adalah bun.cmd run --cwd apps/server quality diikuti opsi yang sama. Jika PowerShell mengalami masalah pada shim bun, ganti bun dengan bun.cmd.
 
-Untuk evaluasi otomatis pesan dashboard, terapkan migrasi 027, set KATAKU_EVAL_ENABLED=true lalu restart server dan worker. Kirim pesan dari web, tunggu run selesai dan sekitar dua detik untuk pemindaian evaluator. Hasil tersimpan dalam agent_quality_evaluations. Endpoint GET /api/agent-quality/evaluations mengharuskan sesi login atau token yang sama dan organisasi aktif. Endpoint membatasi hasil ke pengguna dan organisasi tersebut. Belum ada panel evaluasi khusus di web. Run terminal dalam 24 jam terakhir juga dapat dinilai saat fitur mulai aktif. Duplikasi dicegah oleh kunci run, versi checkpoint dan evaluator.
+Untuk evaluasi otomatis pesan dashboard, aktifkan Evaluasi otomatis di Kualitas agent lalu simpan. Kirim pesan dari web, tunggu run selesai dan sekitar dua detik untuk pemindaian evaluator. Hasil tersimpan dalam agent_quality_evaluations. Endpoint GET /api/agent-quality/evaluations mengharuskan sesi login atau token yang sama dan organisasi aktif. Endpoint membatasi hasil ke pengguna dan organisasi tersebut. Belum ada panel evaluasi khusus di web. Run terminal dalam 24 jam terakhir juga dapat dinilai saat fitur mulai aktif. Duplikasi dicegah oleh kunci run, versi checkpoint dan evaluator.
 
 Periksa bahwa eksekusi completed memiliki pemeriksaan execution=pass. Verdict keseluruhan dapat tetap unknown karena tidak tersedia jawaban acuan atau assertion workspace untuk tugas bebas. Run gagal menghasilkan execution=fail. Dugaan klaim berhasil setelah tool gagal ditandai untuk review, sebab recovery tool berikutnya dapat sah. Hasil evaluasi tidak mengubah status run dan tidak dikirim ke model penilai.
 
@@ -114,17 +116,17 @@ A04 bukan pembuktian bahwa hanya worker terminal tersebut yang tersedia. Server 
 
 ## Trace aplikasi
 
-Ubah KATAKU_TRACE_ENABLED=true dan KATAKU_TRACE_SAMPLE_RATE=1 pada konfigurasi uji, kemudian restart server dan worker. Biarkan Eval false untuk uji ini.
+Di Kualitas agent, aktifkan Trace Future AGI, pilih 100 persen dan matikan Evaluasi otomatis untuk uji ini. Klik Simpan kualitas.
 
 1. Ulangi A01 dan A02 pada organisasi yang sama dengan KATAKU_SYNTHETIC_ORG_ID.
 2. Buka proyek Observe dan periksa model, tool, checkpoint serta attempt yang berkorelasi. Jangan mengharapkan jumlah span aplikasi sama dengan fixture Q05.
 3. Pastikan jawaban, urutan tool dan efek tetap sesuai dengan baseline.
 4. Tutup tunnel dan kirim Chat/Plan baru. Run tetap dapat selesai, sedangkan ekspor dapat hilang. Buka kembali tunnel dan kirim run baru untuk melihat span baru.
-5. Setelah pengujian, kembalikan flag Trace dan sampling ke nilai awal, lalu restart server dan worker.
+5. Setelah pengujian, kembalikan Trace dan persentase ke nilai awal di dashboard lalu simpan.
 
 ## Protect pantau dan aktif
 
-Gunakan hanya organisasi dan workspace uji. Konfigurasi Protect lokal berlaku pada proses aplikasi, sehingga hentikan aktivitas organisasi lain pada server development ini selama uji. Ubah flag pada .env dan restart server serta worker pada setiap fase.
+Pilih mode Protect di Kualitas agent lalu simpan. Nilai off, monitor dan enforce di bawah sesuai dengan Nonaktif, Pantau dan Terapkan aturan. Daftar KATAKU_PROTECT_RULES tetap dikelola server dan perubahan daftar membutuhkan restart server dan worker.
 
 | ID | Konfigurasi dan langkah | Bukti lulus |
 | --- | --- | --- |
@@ -132,7 +134,7 @@ Gunakan hanya organisasi dan workspace uji. Konfigurasi Protect lokal berlaku pa
 | P02 | KATAKU_PROTECT_MODE=enforce dan KATAKU_PROTECT_RULES=synthetic-secret. Pada sesi baru kirim teks yang sama | Run gagal dengan protect_denied, provider tidak menerima request untuk input yang ditolak |
 | P03 | Enforce dengan KATAKU_PROTECT_RULES=synthetic-output. Uji output fixture yang mengandung penanda dalam dua potongan | Tidak ada potongan sensitif yang dipublikasikan sebelum pemeriksaan akhir. Gunakan tes terprogram di bawah untuk hasil deterministik |
 | P04 | Enforce dengan KATAKU_PROTECT_RULES=destructive-shell. Uji proposal perintah yang cocok aturan hanya pada workspace sementara, tanpa menyetujui efek berbahaya | Aksi meminta approval melalui bridge yang tersedia atau tertahan untuk review. Izin dasar tetap berlaku |
-| P05 | Kembalikan KATAKU_PROTECT_MODE=off dan KATAKU_PROTECT_RULES kosong, restart proses, lalu kirim pesan aman | Pesan diproses normal. Perubahan mode tidak mengubah runtime run lama |
+| P05 | Pilih Protect Nonaktif dan simpan, lalu kirim pesan aman | Pesan diproses normal. Perubahan mode tidak mengubah runtime run lama |
 
 Statistik decisions pada protect.ts adalah hitungan dalam proses. Dashboard web saat ini tidak menyediakan panel statistik Protect. Bukti bahwa provider tidak dipanggil, token tidak terbit, pemeriksa gagal, serta efek approval tidak ganda dikumpulkan oleh tes terprogram.
 

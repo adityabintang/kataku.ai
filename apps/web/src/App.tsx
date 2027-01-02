@@ -31,6 +31,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, getOrgId, setOrgId } from "./api";
 import Brand from "./Brand";
+import AgentQualitySettings from "./AgentQualitySettings";
 import Docs from "./Docs";
 import GithubPanel, { GithubMark, type PickedRepo } from "./GithubPanel";
 import Landing from "./Landing";
@@ -2431,6 +2432,10 @@ function Dashboard({
                       loadAgents();
                     }}
                   />
+                </section>
+                <section>
+                  <h3>Kualitas agent</h3>
+                  <AgentQualitySettings key={agent.id} agentId={agent.id} />
                 </section>
                 <section>
                   <h3>Provider model custom</h3>

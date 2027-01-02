@@ -47,12 +47,14 @@ export function evaluateLive(e: LiveEvidence) {
   };
 }
 export async function evaluateFinishedRuns(limit = 20) {
-  if (process.env.KATAKU_EVAL_ENABLED !== "true" || !qualityControl.evaluating) return 0;
+  if (!qualityControl.evaluating) return 0;
   const rows = await sql`
  SELECT r.id,r.organization_id,r.user_id,r.checkpoint_version,r.status,p.chat_mode AS mode,r.events,m.content
  FROM coding_runs r LEFT JOIN messages m ON m.id=r.assistant_message_id
  JOIN messages p ON p.id=r.prompt_message_id AND p.source='dashboard'
+ JOIN agents a ON a.id=r.agent_id AND a.organization_id=r.organization_id AND a.owner_user_id=r.user_id
  WHERE r.status IN ('completed','failed','cancelled') AND r.completed_at>=now()-interval '24 hours'
+ AND COALESCE((a.quality_settings->>'evaluate')::boolean, ${process.env.KATAKU_EVAL_ENABLED === "true"}::boolean)
  AND NOT EXISTS(SELECT 1 FROM agent_quality_evaluations e WHERE e.run_id=r.id AND e.checkpoint_version=r.checkpoint_version AND e.evaluator=${evaluatorVersion})
  ORDER BY r.completed_at LIMIT ${limit}`;
   let written = 0;
@@ -81,7 +83,7 @@ export async function evaluateFinishedRuns(limit = 20) {
 export function startLiveEvaluation() {
   let busy = false;
   const tick = async () => {
-    if (busy || !qualityControl.evaluating || process.env.KATAKU_EVAL_ENABLED !== "true") return;
+    if (busy || !qualityControl.evaluating) return;
     busy = true;
     try {
       await evaluateFinishedRuns();

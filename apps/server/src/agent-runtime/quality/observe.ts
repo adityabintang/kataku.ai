@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { estimateTokens } from "../context";
+import { currentQuality } from "./settings";
 import type { AgentRuntime, AgentRuntimeInput } from "../runtime";
 import { attribute, BatchQueue, collector, qualityConfig, type Sink, type Span } from "./export";
 
@@ -30,7 +31,7 @@ const models = new Set([
   "scripted",
 ]);
 const config = qualityConfig(process.env);
-const send = config.rate && config.tenant && collector(process.env);
+const send = config.tenant && collector(process.env);
 export const runtimeQueue = send ? new BatchQueue(send) : undefined;
 
 export function identity(tenant: string, run: string, key: string) {
@@ -49,7 +50,8 @@ export function observe(
   runtime: AgentRuntime,
   input: AgentRuntimeInput,
   pilot: Pilot = {
-    ...config,
+    tenant: config.tenant,
+    rate: currentQuality.getStore()?.trace === false ? 0 : currentQuality.getStore()?.sampleRate ?? config.rate,
     key: process.env.FI_SECRET_KEY,
     sink: runtimeQueue?.push,
   },
@@ -226,7 +228,7 @@ async function attempt(
       attribute("mode", input.mode === "agent" || input.mode === "plan" ? input.mode : "chat"),
       attribute("runtime", runtime.name === "openai-agents" ? "openai-agents@0.25.0" : "legacy"),
       attribute("prompt.version", "baseline"),
-      attribute("policy.version", "off"),
+      attribute("policy.version", currentQuality.getStore()?.protect ?? "off"),
       ...(first === undefined ? [] : [attribute("ttft_ms", first)]),
     ]);
   }

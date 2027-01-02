@@ -7,6 +7,9 @@ import { z } from "zod";
 import { agentRuntimeConfig } from "./agent-runtime/config";
 import { inlineAgentWorker } from "./agent-runtime/inline";
 import { startLiveEvaluation } from "./agent-runtime/quality/live-eval";
+import { agentQuality, settingsSchema } from "./agent-runtime/quality/settings";
+import { runtimeQueue } from "./agent-runtime/quality/observe";
+import { qualityConfig } from "./agent-runtime/quality/export";
 import { qualityControl, stopQuality } from "./agent-runtime/quality/control";
 import { ActiveRunConflictError, RunCancelledError, RunRetryScheduledError, enqueuePersistentRun, patchReviewRequired, resumeRun, requestStop, requestAgentStop, skipClarification, supersededFailure } from "./agent-runtime/queue";
 import { generateApiKey, parseApiKeyScopes, requireApiKey, requireScope } from "./api-key";
@@ -453,6 +456,23 @@ app.post("/api/agents", requireAuth, requireOrg, async (c) => {
     any[]
   >`INSERT INTO agents (organization_id, owner_user_id, name, avatar, system_prompt, model_config) VALUES (${c.get("orgId")}, ${u.id}, ${b.name}, ${b.avatar ?? null}, ${b.systemPrompt ?? "You are a helpful assistant."}, ${sql.json(modelConfig)}) RETURNING *`;
   return c.json({ agent: mapAgent(r[0]) });
+});
+app.get("/api/agents/:id/quality", requireAuth, requireOrg, async (c) => {
+  const agent = await getOwnedAgent(c.get("user").id, c.get("orgId"), c.req.param("id")!);
+  if (!agent) return c.json({ error: "Agent tidak ditemukan" }, 404);
+  const traceAvailable = !!runtimeQueue && qualityConfig(process.env).tenant === agent.organization_id;
+  const protectAvailable = process.env.NODE_ENV !== "production";
+  const enforceAvailable = protectAvailable && !!process.env.KATAKU_PROTECT_RULES?.trim();
+  return c.json({ settings: agentQuality(agent.quality_settings), traceAvailable, protectAvailable, enforceAvailable });
+});
+app.put("/api/agents/:id/quality", requireAuth, requireOrg, async (c) => {
+  const settings = settingsSchema.safeParse(await c.req.json().catch(() => null));
+  if (!settings.success) return c.json({ error: "Pengaturan kualitas tidak valid." }, 400);
+  const [agent] = await sql`UPDATE agents SET quality_settings=${sql.json(settings.data)}
+    WHERE id=${c.req.param("id")!} AND organization_id=${c.get("orgId")} AND owner_user_id=${c.get("user").id}
+    RETURNING quality_settings`;
+  if (!agent) return c.json({ error: "Agent tidak ditemukan" }, 404);
+  return c.json({ settings: agent.quality_settings });
 });
 app.patch("/api/agents/:id", requireAuth, requireOrg, async (c) => {
   const u = c.get("user");
